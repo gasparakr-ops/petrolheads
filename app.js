@@ -1,0 +1,1428 @@
+/* Petrolheads – rodzinny dziennik napraw.
+ *
+ * Dane leżą w pliku dane.json w PRYWATNYM repozytorium GitHuba i są czytane / zapisywane
+ * przez GitHub API (każde urządzenie ma własną kopię i kolejkę zmian, więc działa też offline).
+ * Kod celowo nie używa nowszych funkcji niż Chrome 109 / Firefox 115 – to ostatnie wersje na Windows 7.
+ */
+(function () {
+  'use strict';
+
+  var APP_VERSION = '1.0.0';
+  var DEFAULT_REPO = 'gasparakr-ops/petrolheads-dane';
+  var DATA_PATH = 'dane.json';
+  var params = new URLSearchParams(location.search);
+  var TEST_SEED = params.get('test'); // tryb testowy: dane z pliku, „serwer” w localStorage
+  var NS = TEST_SEED ? 'ph.test.' : 'ph.';
+  var BG = '#0f1012';
+  var SURFACE = '#18191c';
+  var DATE_WARN_DAYS = 30;
+
+  var STATUSES = [
+    { id: 'pilne', label: 'do kupienia i montażu z pośpiechem', color: '#FF0000' },
+    { id: 'kup_montaz', label: 'do kupienia i montażu', color: '#FF9900' },
+    { id: 'kup', label: 'do kupienia', color: '#FF00FF' },
+    { id: 'montaz', label: 'do montażu', color: '#4A86E8' },
+    { id: 'sprawdz', label: 'do sprawdzenia', color: '#00FFFF' },
+    { id: 'bez_pospiechu', label: 'do kupienia i/lub montażu bez pośpiechu', color: '#FFFF00' },
+    { id: 'zrobione', label: 'zrobione', color: '#6AA84F' }
+  ];
+  var KINDS = { car: 'Samochód', moto: 'Motocykl / skuter', tractor: 'Ciągnik / maszyna', trailer: 'Przyczepa', other: 'Inne' };
+  var UNITS = { km: 'kilometry (km)', mth: 'motogodziny (mth)', none: 'bez licznika' };
+  var PRESET_COLORS = ['#FF0000', '#FFFFFF', '#000000', '#00FF00', '#00FFFF', '#999999', '#666666', '#B7B7B7',
+    '#1E5BC6', '#F2C200', '#7A1F2B', '#2E6B3A', '#FF9900', '#8B5A2B'];
+  var GUIDE = [
+    ['Olej silnikowy i filtr oleju', '15 000 km'],
+    ['Filtr powietrza', '15 000 km'],
+    ['Filtr kabinowy', '15 000 km'],
+    ['Filtr paliwa (w Dacii nie ma)', '30 000 km'],
+    ['Filtr paliwa – Peugeot Boxer', '60 000 km'],
+    ['Tarcze hamulcowe', '40 000–70 000 km (najpierw sprawdzić zużycie)'],
+    ['Klocki hamulcowe', '30 000–60 000 km (najpierw sprawdzić zużycie)'],
+    ['Rozrząd', '90 000–120 000 km'],
+    ['Płyn hamulcowy', 'nie wiem czy się zmienia']
+  ];
+  var LINKS = [
+    ['Autodoc – części', 'https://www.autodoc.pl/'],
+    ['Inter Cars – filtry do Dacii Duster 1.0 TCe LPG', 'https://intercars.pl/oferta/filtry-6100000&type=dacia-duster-hm-1-0-tce-lpg-hmm6-hmmt-4491141720151919'],
+    ['Autodoc Club – instrukcje i co ile wymieniać', 'https://club.autodoc.pl/manuals']
+  ];
+
+  /* ------------------------------------------------------------------ ikony */
+  var ICONS = {
+    back: '<path d="M15 18l-6-6 6-6"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    x: '<path d="M18 6L6 18M6 6l12 12"/>',
+    wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.1l-5.7 5.7a1.9 1.9 0 0 0 2.7 2.7l5.7-5.7a4 4 0 0 0 5.1-5.4l-2.5 2.5-2.4-.4-.4-2.4z"/>',
+    alert: '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+    cal: '<rect x="3" y="4.5" width="18" height="17" rx="2.5"/><path d="M16 2.5v4M8 2.5v4M3 10h18"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+    check: '<path d="M20 6L9 17l-5-5"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    sync: '<path d="M21 12a9 9 0 0 1-15.5 6.3L3 16M3 12A9 9 0 0 1 18.5 5.7L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>'
+  };
+  function icon(n) {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[n] + '</svg>';
+  }
+  var BRAND = '<svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="13" fill="#1d1e22"/>' +
+    '<path d="M11 33a14 14 0 1 1 26 0" fill="none" stroke="#e8382d" stroke-width="5" stroke-linecap="round"/>' +
+    '<path d="M24 30l8-11" stroke="#f2f2f3" stroke-width="3.2" stroke-linecap="round"/><circle cx="24" cy="30" r="3.6" fill="#f2f2f3"/></svg>';
+
+  /* ------------------------------------------------------------------ narzędzia */
+  function $(s, el) { return (el || document).querySelector(s); }
+  function $$(s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function uid() { return Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-5); }
+  function clone(o) { return o == null ? o : JSON.parse(JSON.stringify(o)); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function isoOf(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function todayISO() { return isoOf(new Date()); }
+  function nowISO() { return new Date().toISOString(); }
+  function isFullDate(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
+  function parseISO(s) { var p = s.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+  function daysUntil(iso) { return Math.round((parseISO(iso) - parseISO(todayISO())) / 86400000); }
+  function addMonths(iso, n) {
+    var d = parseISO(iso), day = d.getDate();
+    d.setDate(1); d.setMonth(d.getMonth() + n);
+    var last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, last));
+    return isoOf(d);
+  }
+  function fmtNum(n) {
+    if (n == null || n === '' || isNaN(n)) return '—';
+    return Number(n).toLocaleString('pl-PL', { maximumFractionDigits: 1 });
+  }
+  function fmtDate(s) {
+    if (!s) return '—';
+    if (/^\d{4}$/.test(s)) return s;
+    if (/^\d{4}-\d{2}$/.test(s)) return s.slice(5) + '.' + s.slice(0, 4);
+    if (!isFullDate(s)) return s;
+    return s.slice(8, 10) + '.' + s.slice(5, 7) + '.' + s.slice(0, 4);
+  }
+  function fmtDateTime(iso) {
+    if (!iso) return '—';
+    var d = new Date(iso);
+    return pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '.' + d.getFullYear() + ', ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function parseNum(s) {
+    if (s == null) return null;
+    s = String(s).replace(/[\s\u00a0]/g, '').replace(',', '.').replace(/(km|mth)$/i, '');
+    if (s === '') return null;
+    var n = Number(s);
+    return isFinite(n) ? n : NaN;
+  }
+  function plural(n, one, few, many) {
+    n = Math.abs(n);
+    if (n === 1) return one;
+    var d = n % 10, t = n % 100;
+    return (d >= 2 && d <= 4 && (t < 12 || t > 14)) ? few : many;
+  }
+  function daysText(days) {
+    if (days < 0) return 'termin minął ' + (-days) + ' ' + plural(-days, 'dzień', 'dni', 'dni') + ' temu';
+    if (days === 0) return 'termin dziś';
+    if (days === 1) return 'termin jutro';
+    return 'za ' + days + ' ' + plural(days, 'dzień', 'dni', 'dni');
+  }
+  function summarize(s, n) {
+    s = String(s || '').replace(/\s+/g, ' ').trim();
+    n = n || 70;
+    return s.length > n ? s.slice(0, n - 1).replace(/[ ,;:]+$/, '') + '…' : s;
+  }
+
+  /* ------------------------------------------------------------------ kolory pojazdów */
+  function normHex(c) {
+    c = String(c || '#888888').trim();
+    if (!/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(c)) return '#888888';
+    c = c.replace('#', '');
+    if (c.length === 3) c = c.split('').map(function (x) { return x + x; }).join('');
+    return '#' + c.toUpperCase();
+  }
+  function hexToRgb(h) { var n = parseInt(normHex(h).slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+  function lum(h) {
+    var w = [0.2126, 0.7152, 0.0722];
+    return hexToRgb(h).reduce(function (a, v, i) {
+      v /= 255;
+      return a + w[i] * (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+    }, 0);
+  }
+  function contrast(a, b) { var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  function inkFor(c) { return contrast(c, '#FFFFFF') >= 3.5 ? '#FFFFFF' : '#0B0B0C'; }
+  function carVars(c) {
+    c = normHex(c);
+    var rgb = hexToRgb(c);
+    var text = contrast(c, BG) >= 3 ? c : '#D9D9DC';
+    var ring = contrast(c, SURFACE) < 1.6 ? 'rgba(255,255,255,.42)' : 'transparent';
+    var soft = lum(c) < 0.03 ? 'rgba(255,255,255,.08)' : 'rgba(' + rgb.join(',') + ',.22)';
+    return '--c:' + c + ';--c-ink:' + inkFor(c) + ';--c-text:' + text + ';--c-ring:' + ring + ';--c-soft:' + soft;
+  }
+
+  /* ------------------------------------------------------------------ pamięć lokalna */
+  var store = {
+    get: function (k, def) {
+      try { var v = localStorage.getItem(NS + k); return v == null ? def : JSON.parse(v); } catch (e) { return def; }
+    },
+    set: function (k, v) { try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch (e) { console.warn(e); } },
+    del: function (k) { try { localStorage.removeItem(NS + k); } catch (e) { /* */ } }
+  };
+
+  var S = {
+    cfg: store.get('cfg', null) || { token: '', repo: DEFAULT_REPO, who: '' },
+    base: store.get('base', null),
+    sha: store.get('sha', null),
+    pending: store.get('pending', []),
+    lastSync: store.get('lastSync', null),
+    status: 'idle',
+    error: null,
+    missing: false,
+    view: null,
+    q: ''
+  };
+  if (TEST_SEED && !S.cfg.who) S.cfg.who = 'Test';
+
+  function persist() {
+    store.set('base', S.base);
+    store.set('sha', S.sha);
+    store.set('pending', S.pending);
+  }
+  function saveCfg() { store.set('cfg', S.cfg); }
+  function who() { return (S.cfg.who || '').trim() || 'ktoś'; }
+  function emptyData() { return { schema: 1, updatedAt: null, vehicles: [], entries: [], tasks: [] }; }
+  function normalize(d) {
+    d.vehicles = d.vehicles || [];
+    d.entries = d.entries || [];
+    d.tasks = d.tasks || [];
+    return d;
+  }
+  function recompute() {
+    var d = normalize(clone(S.base) || emptyData());
+    S.pending.forEach(function (op) { applyOp(d, op); });
+    S.view = d;
+  }
+  function data() { if (!S.view) recompute(); return S.view; }
+  function vehicles() {
+    return data().vehicles.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name, 'pl'); });
+  }
+  function findVehicle(id) { return data().vehicles.filter(function (v) { return v.id === id; })[0] || null; }
+
+  /* ------------------------------------------------------------------ operacje (scalane z danymi z serwera) */
+  function upsert(list, obj) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === obj.id) { list[i] = clone(obj); return; }
+    list.push(clone(obj));
+  }
+  function applyOp(d, op) {
+    var v, e;
+    switch (op.t) {
+      case 'replace':
+        var nd = normalize(clone(op.data));
+        d.vehicles = nd.vehicles; d.entries = nd.entries; d.tasks = nd.tasks; d.schema = nd.schema || 1;
+        break;
+      case 'entry.put': upsert(d.entries, op.entry); break;
+      case 'entry.del': d.entries = d.entries.filter(function (x) { return x.id !== op.id; }); break;
+      case 'next.done':
+        e = d.entries.filter(function (x) { return x.id === op.id; })[0];
+        if (e && e.next) { e.next.done = !!op.done; e.next.doneAt = op.done ? op.at : null; e.next.doneBy = op.done ? op.by : null; }
+        break;
+      case 'task.put': upsert(d.tasks, op.task); break;
+      case 'task.del': d.tasks = d.tasks.filter(function (x) { return x.id !== op.id; }); break;
+      case 'vehicle.add': upsert(d.vehicles, op.vehicle); break;
+      case 'vehicle.patch':
+        v = d.vehicles.filter(function (x) { return x.id === op.id; })[0];
+        if (v) { Object.keys(op.fields).forEach(function (k) { v[k] = clone(op.fields[k]); }); v.updatedAt = op.at; }
+        break;
+      case 'vehicle.del':
+        d.vehicles = d.vehicles.filter(function (x) { return x.id !== op.id; });
+        d.entries = d.entries.filter(function (x) { return x.vehicleId !== op.id; });
+        d.tasks = d.tasks.filter(function (x) { return x.vehicleId !== op.id; });
+        break;
+      case 'mileage':
+        v = d.vehicles.filter(function (x) { return x.id === op.id; })[0];
+        if (v) v.mileage = { value: op.value, date: op.date, by: op.by };
+        break;
+    }
+  }
+  function describeOp(op) {
+    var d = data();
+    var vname = function (id) { var v = d.vehicles.filter(function (x) { return x.id === id; })[0]; return v ? v.name : id; };
+    switch (op.t) {
+      case 'replace': return 'wczytano dane z pliku';
+      case 'entry.put': return 'wpis: ' + summarize(op.entry.work, 50) + ' (' + vname(op.entry.vehicleId) + ')';
+      case 'entry.del': return 'usunięto wpis';
+      case 'next.done': return op.done ? 'przypomnienie zrobione' : 'przywrócono przypomnienie';
+      case 'task.put': return 'zadanie: ' + summarize(op.task.text, 50) + ' (' + vname(op.task.vehicleId) + ')';
+      case 'task.del': return 'usunięto zadanie';
+      case 'vehicle.add': return 'nowy pojazd: ' + op.vehicle.name;
+      case 'vehicle.patch': return 'dane pojazdu: ' + vname(op.id);
+      case 'vehicle.del': return 'usunięto pojazd';
+      case 'mileage': return 'przebieg ' + fmtNum(op.value) + ' (' + vname(op.id) + ')';
+    }
+    return op.t;
+  }
+  function commit(ops) {
+    if (!Array.isArray(ops)) ops = [ops];
+    var at = nowISO();
+    ops.forEach(function (op) { op.at = at; op.by = who(); S.pending.push(op); });
+    persist();
+    recompute();
+    render();
+    scheduleSync();
+  }
+
+  /* ------------------------------------------------------------------ zapis w GitHubie */
+  function httpError(status, msg) { var e = new Error(msg || ('HTTP ' + status)); e.status = status; return e; }
+  function toErr(r) {
+    return r.json().then(function (j) { return httpError(r.status, j && j.message); }, function () { return httpError(r.status); });
+  }
+  function b64encode(str) {
+    var bytes = new TextEncoder().encode(str), bin = '';
+    for (var i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  function b64decode(b64) {
+    var bin = atob(String(b64).replace(/\s/g, '')), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  var GitHubBackend = {
+    req: function (url, opts) {
+      opts = opts || {};
+      var headers = {
+        'Accept': 'application/vnd.github+json',
+        'Authorization': 'Bearer ' + S.cfg.token.trim()
+      };
+      Object.keys(opts.headers || {}).forEach(function (k) { headers[k] = opts.headers[k]; });
+      return fetch(url, { method: opts.method || 'GET', headers: headers, body: opts.body, cache: 'no-store' })
+        .catch(function (err) { var e = new Error('Brak połączenia z internetem'); e.offline = true; e.cause = err; throw e; });
+    },
+    url: function () {
+      return 'https://api.github.com/repos/' + S.cfg.repo.trim() + '/contents/' + DATA_PATH;
+    },
+    get: function () {
+      var self = this;
+      return self.req(self.url()).then(function (r) {
+        if (r.status === 404) {
+          // brak pliku czy brak repozytorium?
+          return self.req('https://api.github.com/repos/' + S.cfg.repo.trim()).then(function (r2) {
+            if (!r2.ok) return toErr(r2).then(function (e) { throw e; });
+            return { missing: true };
+          });
+        }
+        if (!r.ok) return toErr(r).then(function (e) { throw e; });
+        return r.json().then(function (j) {
+          if (j.content) return { data: JSON.parse(b64decode(j.content)), sha: j.sha };
+          return self.req(j.git_url).then(function (rb) {
+            if (!rb.ok) return toErr(rb).then(function (e) { throw e; });
+            return rb.json().then(function (jb) { return { data: JSON.parse(b64decode(jb.content)), sha: j.sha }; });
+          });
+        });
+      });
+    },
+    put: function (payload, sha, message) {
+      var body = { message: message, content: b64encode(JSON.stringify(payload, null, 1)) };
+      if (sha) body.sha = sha;
+      return this.req(this.url(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        .then(function (r) {
+          if (!r.ok) return toErr(r).then(function (e) { throw e; });
+          return r.json().then(function (j) { return { sha: j.content.sha }; });
+        });
+    }
+  };
+
+  // Tryb testowy (?test=plik.json): „serwer” udawany w localStorage, z wykrywaniem konfliktów jak w GitHubie.
+  var LocalBackend = {
+    get: function () {
+      var rec = store.get('remote', null);
+      var p = rec ? Promise.resolve(rec) : fetch(TEST_SEED, { cache: 'no-store' }).then(function (r) { return r.json(); })
+        .then(function (d) { var x = { data: d, sha: 'seed' }; store.set('remote', x); return x; });
+      return p.then(function (x) { return sleep(120).then(function () { return clone(x); }); });
+    },
+    put: function (payload, sha, message) {
+      var rec = store.get('remote', null);
+      if (rec && rec.sha !== sha) return sleep(80).then(function () { throw httpError(409, 'conflict'); });
+      var nsha = uid();
+      store.set('remote', { data: payload, sha: nsha });
+      store.set('log', (store.get('log', [])).concat([message]).slice(-100));
+      return sleep(120).then(function () { return { sha: nsha }; });
+    }
+  };
+
+  function backend() {
+    if (TEST_SEED) return LocalBackend;
+    if (S.cfg.token && S.cfg.repo) return GitHubBackend;
+    return null;
+  }
+
+  var syncing = false, syncAgain = false, lastPut = 0, syncTimer = null;
+  function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(function () { sync({ pull: false }); }, 350); }
+  function setStatus(st, err) {
+    S.status = st; S.error = err || null;
+    var el = $('#sync-pill');
+    if (el) el.outerHTML = syncPill();
+  }
+  function pullRemote() {
+    return backend().get().then(function (r) {
+      if (r.missing) { S.missing = true; return; }
+      S.missing = false;
+      if (r.sha === S.sha) return;
+      // tuż po zapisie GitHub potrafi chwilę oddawać starszą wersję – nie cofamy się wtedy
+      if (S.base && Date.now() - lastPut < 20000 && r.data.updatedAt && S.base.updatedAt && r.data.updatedAt < S.base.updatedAt) return;
+      S.base = r.data; S.sha = r.sha;
+      persist();
+    });
+  }
+  function commitMessage(ops) {
+    var msg = who() + ': ' + describeOp(ops[0]);
+    if (ops.length > 1) msg += ' (+' + (ops.length - 1) + ')';
+    return msg;
+  }
+  function sync(opts) {
+    opts = opts || {};
+    var pull = opts.pull !== false;
+    if (!backend()) return Promise.resolve();
+    if (syncing) { syncAgain = true; return Promise.resolve(); }
+    syncing = true;
+    setStatus('syncing');
+    var tries = 0;
+    function step() {
+      if (!S.pending.length) return pull ? pullRemote() : Promise.resolve();
+      var ready = (S.base || S.missing) ? Promise.resolve() : pullRemote();
+      return ready.then(function () {
+        var ops = S.pending.slice();
+        var next = normalize(clone(S.base) || emptyData());
+        ops.forEach(function (op) { applyOp(next, op); });
+        next.updatedAt = nowISO();
+        return backend().put(next, S.missing ? null : S.sha, commitMessage(ops)).then(function (res) {
+          S.base = next; S.sha = res.sha; S.missing = false; lastPut = Date.now();
+          S.pending = S.pending.slice(ops.length);
+          persist();
+          pull = false;
+          return step();
+        }, function (err) {
+          if ((err.status === 409 || err.status === 422) && tries++ < 6) {
+            return sleep(400 * tries).then(pullRemote).then(step);
+          }
+          throw err;
+        });
+      });
+    }
+    return step().then(function () {
+      S.lastSync = nowISO(); store.set('lastSync', S.lastSync);
+      setStatus('ok');
+    }, function (err) {
+      console.warn('sync', err);
+      setStatus(err.offline ? 'offline' : 'error', err);
+    }).then(function () {
+      syncing = false;
+      recompute();
+      render();
+      maybeNotify();
+      if (syncAgain) { syncAgain = false; sync(); }
+    });
+  }
+  function errorText(err) {
+    if (!err) return '';
+    if (err.offline) return 'Brak internetu – zmiany zapiszą się same, gdy wróci połączenie.';
+    if (err.status === 401) return 'Klucz dostępu jest nieprawidłowy albo wygasł.' + (S.cfg.token ? ' Wpisz nowy w Ustawieniach.' : '');
+    if (err.status === 403) return 'Klucz nie ma uprawnień do zapisu (potrzebne: Contents – Read and write) albo GitHub chwilowo ogranicza ruch.';
+    if (err.status === 404) return 'Nie znaleziono repozytorium z danymi („' + S.cfg.repo + '”) albo klucz nie ma do niego dostępu.';
+    return 'Błąd synchronizacji: ' + (err.message || err);
+  }
+
+  /* ------------------------------------------------------------------ przypomnienia */
+  function unitOf(v) { return v.unit === 'mth' ? 'mth' : 'km'; }
+  var RANK = { overdue: 3, soon: 2, ok: 1 };
+  function worse(a, b) { return (RANK[a] || 0) >= (RANK[b] || 0) ? a : b; }
+  function dateLevel(iso) { var d = daysUntil(iso); return d < 0 ? 'overdue' : d <= DATE_WARN_DAYS ? 'soon' : 'ok'; }
+  function warnFor(v) { return v.warn != null && v.warn !== '' ? Number(v.warn) : (v.unit === 'mth' ? 10 : 1500); }
+
+  function remindersFor(v) {
+    var d = data(), out = [], u = unitOf(v);
+    var cur = v.mileage && v.mileage.value != null && v.unit !== 'none' ? Number(v.mileage.value) : null;
+    d.entries.forEach(function (e) {
+      if (e.vehicleId !== v.id || !e.next || e.next.done) return;
+      if (e.next.km == null && !e.next.date) return;
+      var r = { kind: 'service', v: v, entry: e, title: 'Serwis: ' + (e.next.note || summarize(e.work, 44)), parts: [], level: 'ok' };
+      if (e.next.km != null) {
+        var due = Number(e.next.km);
+        if (cur != null) {
+          var left = due - cur;
+          var lv = left <= 0 ? 'overdue' : left <= warnFor(v) ? 'soon' : 'ok';
+          r.parts.push({ type: 'km', level: lv, due: fmtNum(due) + ' ' + u,
+            text: left <= 0 ? 'przekroczono o ' + fmtNum(-left) + ' ' + u : 'zostało ' + fmtNum(left) + ' ' + u });
+          r.kmLeft = left;
+          r.level = worse(r.level, lv);
+        } else {
+          r.parts.push({ type: 'km', level: 'ok', due: fmtNum(due) + ' ' + u, text: '' });
+        }
+      }
+      if (e.next.date) {
+        var dl = dateLevel(e.next.date);
+        r.parts.push({ type: 'date', level: dl, due: fmtDate(e.next.date), text: daysText(daysUntil(e.next.date)) });
+        r.date = e.next.date;
+        r.level = worse(r.level, dl);
+      }
+      out.push(r);
+    });
+    [['insurance', 'Ubezpieczenie OC'], ['inspection', 'Badanie techniczne']].forEach(function (pair) {
+      var x = v[pair[0]];
+      if (!x || !isFullDate(x.until)) return;
+      var lv = dateLevel(x.until);
+      out.push({ kind: pair[0], v: v, title: pair[1], note: x.note, date: x.until, level: lv,
+        parts: [{ type: 'date', level: lv, due: fmtDate(x.until), text: daysText(daysUntil(x.until)) }] });
+    });
+    out.sort(function (a, b) {
+      return (RANK[b.level] - RANK[a.level]) || (sortVal(a) - sortVal(b));
+    });
+    return out;
+  }
+  function sortVal(r) {
+    var vals = [];
+    if (r.kmLeft != null) vals.push(r.kmLeft / (r.v.unit === 'mth' ? 1 : 50)); // ~50 km dziennie
+    if (r.date) vals.push(daysUntil(r.date));
+    return vals.length ? Math.min.apply(null, vals) : 1e9;
+  }
+  function urgentTasks(v) {
+    return data().tasks.filter(function (t) { return t.vehicleId === v.id && t.status === 'pilne'; });
+  }
+  function allDue() {
+    var list = [];
+    vehicles().forEach(function (v) {
+      remindersFor(v).forEach(function (r) { if (r.level !== 'ok') list.push(r); });
+      urgentTasks(v).forEach(function (t) {
+        list.push({ kind: 'task', v: v, task: t, title: 'Pilne: ' + summarize(t.text, 60), level: 'soon',
+          parts: [{ type: 'task', level: 'soon', due: '', text: 'do kupienia i montażu z pośpiechem' }] });
+      });
+    });
+    list.sort(function (a, b) { return (RANK[b.level] - RANK[a.level]) || (sortVal(a) - sortVal(b)); });
+    return list;
+  }
+  function levelLabel(l) { return l === 'overdue' ? 'po terminie' : l === 'soon' ? 'wkrótce' : 'w porządku'; }
+  function partsText(r) {
+    return r.parts.map(function (p) {
+      if (p.type === 'km') return p.due + (p.text ? ' – ' + p.text : '');
+      if (p.type === 'date') return 'do ' + p.due + ' – ' + p.text;
+      return p.text;
+    }).join(' · ');
+  }
+  function remRow(r, opts) {
+    opts = opts || {};
+    var tag = opts.link ? 'a href="#/v/' + encodeURIComponent(r.v.id) + (r.kind === 'task' ? '/zadania' : '/przypomnienia') + '"' : 'div';
+    var endTag = opts.link ? 'a' : 'div';
+    var chip = '<span class="rem-level lv-' + r.level + '">' + levelLabel(r.level) + '</span>';
+    return '<' + tag + ' class="rem ' + r.level + '" style="' + carVars(r.v.color) + '">' +
+      '<span class="rem-car" aria-hidden="true"></span>' +
+      '<div class="rem-body">' +
+      (opts.showCar
+        ? '<div class="rem-top"><span class="rem-carname">' + esc(r.v.name) + '</span>' + chip + '</div><div class="rem-title">' + esc(r.title) + '</div>'
+        : '<div class="rem-top"><span class="rem-title">' + esc(r.title) + '</span>' + chip + '</div>') +
+      '<div class="rem-sub num">' + esc(partsText(r)) + (r.note ? ' · ' + esc(r.note) : '') + '</div>' +
+      (opts.actions ? opts.actions(r) : '') +
+      '</div>' +
+      '</' + endTag + '>';
+  }
+
+  /* ------------------------------------------------------------------ widoki */
+  function syncPill() {
+    var st = S.status, n = S.pending.length, txt;
+    if (TEST_SEED) txt = 'tryb testowy';
+    else if (st === 'syncing') txt = 'Zapisywanie…';
+    else if (st === 'offline') txt = n ? 'Offline – ' + n + ' do wysłania' : 'Offline';
+    else if (st === 'error') txt = 'Błąd zapisu';
+    else if (n) txt = n + ' do wysłania';
+    else if (S.lastSync) txt = 'Zapisano';
+    else txt = 'Łączenie…';
+    var cls = st === 'idle' ? (n ? 'syncing' : '') : st;
+    return '<button id="sync-pill" class="sync ' + cls + '" data-act="settings" title="Synchronizacja i ustawienia"><span class="dot"></span>' + esc(txt) + '</button>';
+  }
+
+  function renderSetup() {
+    return '<div class="setup">' +
+      '<div class="brand" style="margin-bottom:20px">' + BRAND + '<div><div class="brand-name">Petrolheads</div><div class="brand-sub">rodzinny dziennik napraw</div></div></div>' +
+      installBanner() +
+      '<h1 style="font-size:28px;margin:0 0 6px;letter-spacing:-.02em">Połącz to urządzenie</h1>' +
+      '<p class="muted" style="margin:0 0 20px">Dziennik jest wspólny dla całej rodziny i synchronizuje się przez internet. Wystarczy raz wpisać klucz dostępu na każdym telefonie i komputerze.</p>' +
+      '<form id="setup-form" style="' + carVars('#e8382d') + '">' +
+      '<label class="field"><span>Twoje imię (widoczne przy wpisach)</span><input id="s-who" autocomplete="name" placeholder="np. Mama" value="' + esc(S.cfg.who) + '" required></label>' +
+      '<label class="field"><span>Klucz dostępu</span><input id="s-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" required></label>' +
+      '<details style="margin:-4px 0 14px"><summary class="muted small" style="cursor:pointer;padding:6px 0">Zaawansowane</summary>' +
+      '<label class="field" style="margin-top:8px"><span>Repozytorium z danymi</span><input id="s-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo || DEFAULT_REPO) + '"></label></details>' +
+      '<div id="s-err" class="notice err hidden"></div>' +
+      '<button class="btn btn-car btn-lg btn-block" type="submit">Połącz</button>' +
+      '</form>' +
+      '<p class="hint" style="margin-top:16px">Klucz dostępu dostaniesz od osoby, która założyła dziennik. Daje on dostęp tylko do danych dziennika.</p>' +
+      '</div>';
+  }
+
+  /* ---------- instalacja na telefonie */
+  function isStandalone() {
+    return navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  }
+  function platform() {
+    var ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+    if (/Android/.test(ua)) return 'android';
+    return 'desktop';
+  }
+  function installBanner() {
+    if (isStandalone() || store.get('installHidden', false)) return '';
+    var p = platform(), body;
+    if (p === 'ios') {
+      body = '<p><b>Zainstaluj na iPhonie</b></p><p class="muted small">W Safari stuknij <b>Udostępnij</b> (kwadrat ze strzałką w górę) → <b>Do ekranu początkowego</b> → <b>Dodaj</b>. ' +
+        'Ikona pojawi się obok innych aplikacji, a dziennik będzie się otwierał na pełnym ekranie.</p>';
+    } else if (p === 'android') {
+      body = '<p><b>Zainstaluj na telefonie</b></p><p class="muted small">' + (installEvt ? 'Stuknij przycisk poniżej.' :
+        'W Chrome stuknij menu <b>⋮</b> → <b>Zainstaluj aplikację</b> (albo „Dodaj do ekranu głównego”).') +
+        ' Aplikacja pojawi się na liście aplikacji jak każda inna.</p>';
+    } else {
+      if (!installEvt) return '';
+      body = '<p><b>Zainstaluj na komputerze</b></p><p class="muted small">Dziennik otworzy się w osobnym oknie, z ikoną na pulpicie.</p>';
+    }
+    return '<div class="notice install" style="' + carVars('#e8382d') + '">' + body +
+      '<div class="actions" style="margin-top:10px">' +
+      (installEvt ? '<button class="btn btn-car btn-sm" data-act="install">' + icon('download') + 'Zainstaluj aplikację</button>' : '') +
+      '<button class="btn btn-sm btn-ghost" data-act="install-hide">Nie teraz</button></div></div>';
+  }
+
+  function renderHome() {
+    var d = data(), vs = vehicles(), due = allDue(), html = '';
+    html += '<header class="topbar"><div class="brand">' + BRAND + '<div><div class="brand-name">Petrolheads</div><div class="brand-sub">dziennik napraw</div></div></div>' + syncPill() + '</header>';
+    html += installBanner();
+    if (S.status === 'error' && S.error) html += '<div class="notice err"><p>' + esc(errorText(S.error)) + '</p></div>';
+    if (S.missing && !vs.length) {
+      html += '<div class="notice"><p><b>Repozytorium jest puste.</b></p><p class="muted">Wczytaj plik z danymi (dane.json), żeby rozpocząć – albo dodaj pierwszy pojazd.</p>' +
+        '<div class="actions"><button class="btn btn-car" data-act="import" style="' + carVars('#e8382d') + '">' + icon('download') + 'Wczytaj dane z pliku</button></div></div>';
+    }
+    html += '<section class="section"><div class="section-head"><h2>Przypomnienia</h2>' +
+      (due.length ? '<span class="small muted">' + due.length + '</span>' : '') + '</div>';
+    if (due.length) {
+      var LIMIT = 5, shown = S.showAllDue ? due : due.slice(0, LIMIT);
+      html += '<div class="rlist">' + shown.map(function (r) { return remRow(r, { link: true, showCar: true }); }).join('') + '</div>';
+      if (due.length > LIMIT) {
+        html += '<button class="btn btn-ghost btn-block" data-act="toggle-due" style="margin-top:6px">' +
+          (S.showAllDue ? 'Pokaż mniej' : 'Pokaż wszystkie (' + due.length + ')') + '</button>';
+      }
+    } else if (vs.length) {
+      html += '<div class="allgood">Wszystko w porządku – żaden serwis, OC ani przegląd nie zbliża się w ciągu ' + DATE_WARN_DAYS + ' dni.</div>';
+    }
+    html += '</section>';
+    html += '<section class="section"><div class="section-head"><h2>Pojazdy</h2><span class="small muted">' + vs.length + '</span></div><div class="vgrid">';
+    vs.forEach(function (v) {
+      var rems = remindersFor(v).filter(function (r) { return r.level !== 'ok'; });
+      var worst = rems.reduce(function (a, r) { return worse(a, r.level); }, 'ok');
+      var entries = d.entries.filter(function (e) { return e.vehicleId === v.id; });
+      var lastE = sortEntries(entries)[0];
+      var meta = [];
+      if (v.unit !== 'none' && v.mileage && v.mileage.value != null) meta.push(fmtNum(v.mileage.value) + ' ' + unitOf(v));
+      meta.push(entries.length + ' ' + plural(entries.length, 'wpis', 'wpisy', 'wpisów'));
+      html += '<a class="vcard" href="#/v/' + encodeURIComponent(v.id) + '" style="' + carVars(v.color) + '">' +
+        '<div class="vcard-paint"></div>' +
+        '<div class="vcard-name">' + esc(v.name) + '</div>' +
+        '<div class="vcard-meta num">' + esc(meta.join(' · ')) + '</div>' +
+        (lastE ? '<div class="vcard-meta small">ostatni wpis: ' + esc(fmtDate(lastE.date || lastE.approxDate)) + '</div>' : '') +
+        (rems.length ? '<span class="vcard-badge ' + worst + '" title="Przypomnienia">' + rems.length + '</span>' : '') +
+        '</a>';
+    });
+    html += '</div></section>';
+    html += '<div class="homefoot">' +
+      '<button class="btn" data-act="vehicle-add">' + icon('plus') + 'Dodaj pojazd</button>' +
+      '<a class="btn" href="#/sciaga">' + icon('book') + 'Ściąga: co ile wymieniać</a>' +
+      '<button class="btn" data-act="settings">' + icon('gear') + 'Ustawienia</button>' +
+      '</div>';
+    return html;
+  }
+
+  function sortEntries(list) {
+    return list.slice().sort(function (a, b) {
+      var da = a.approxDate || a.date || '', db = b.approxDate || b.date || '';
+      if (da !== db) return da < db ? 1 : -1;
+      var ma = a.mileage == null ? -1 : a.mileage, mb = b.mileage == null ? -1 : b.mileage;
+      if (ma !== mb) return mb - ma;
+      return (b.createdAt || '') < (a.createdAt || '') ? -1 : 1;
+    });
+  }
+
+  var TABS = [['historia', 'Historia'], ['przypomnienia', 'Przypomnienia'], ['zadania', 'Do zrobienia'], ['dane', 'Dane']];
+
+  function renderVehicle(v, tab) {
+    var d = data(), u = unitOf(v), html = '';
+    var light = inkFor(v.color) !== '#FFFFFF';
+    var entries = d.entries.filter(function (e) { return e.vehicleId === v.id; });
+    var tasks = d.tasks.filter(function (t) { return t.vehicleId === v.id; });
+    var rems = remindersFor(v);
+    var due = rems.filter(function (r) { return r.level !== 'ok'; });
+    var openTasks = tasks.filter(function (t) { return t.status !== 'zrobione'; });
+
+    html += '<div style="' + carVars(v.color) + '">';
+    html += '<div class="hero' + (light ? ' hero-light' : '') + '"><div class="hero-top">' +
+      '<a class="back" href="#/">' + icon('back') + 'Pojazdy</a>' + syncPill() + '</div>' +
+      '<h1>' + esc(v.name) + '</h1>';
+    if (v.unit !== 'none') {
+      html += '<button class="odo" data-act="mileage" data-id="' + esc(v.id) + '">' +
+        '<span class="odo-label">' + (u === 'mth' ? 'Motogodziny' : 'Przebieg') + ' · zmień</span>' +
+        '<span class="odo-val num">' + (v.mileage && v.mileage.value != null ? fmtNum(v.mileage.value) : '—') + '<small>' + u + '</small></span>' +
+        (v.mileage && v.mileage.date ? '<span class="odo-sub">stan z ' + esc(fmtDate(v.mileage.date)) + (v.mileage.by && v.mileage.by !== 'arkusz' ? ', ' + esc(v.mileage.by) : '') + '</span>' : '') +
+        '</button>';
+    } else {
+      html += '<div class="odo-sub" style="position:relative;z-index:1">Bez licznika</div>';
+    }
+    html += '</div>';
+
+    if (due.length && tab !== 'przypomnienia') {
+      html += '<div class="due">' + due.map(function (r) { return remRow(r, { link: true }); }).join('') + '</div>';
+    }
+
+    html += '<nav class="tabs" role="tablist">' + TABS.map(function (t) {
+      var count = t[0] === 'historia' ? entries.length : t[0] === 'przypomnienia' ? due.length : t[0] === 'zadania' ? openTasks.length : 0;
+      return '<a role="tab" class="tab' + (tab === t[0] ? ' active' : '') + '" href="#/v/' + encodeURIComponent(v.id) + '/' + t[0] + '">' +
+        t[1] + (count ? '<span class="count">' + count + '</span>' : '') + '</a>';
+    }).join('') + '</nav>';
+
+    if (tab === 'przypomnienia') html += renderReminders(v, rems);
+    else if (tab === 'zadania') html += renderTasks(v, tasks);
+    else if (tab === 'dane') html += renderSpecs(v);
+    else html += renderHistory(v, entries);
+
+    var fab = tab === 'zadania' ? ['task-add', 'Dodaj zadanie'] : tab === 'dane' ? ['vehicle-edit', 'Edytuj dane'] : ['entry-add', 'Dodaj naprawę'];
+    html += '<button class="btn btn-car fab" data-act="' + fab[0] + '" data-id="' + esc(v.id) + '">' + icon(tab === 'dane' ? 'edit' : 'plus') + fab[1] + '</button>';
+    html += '</div>';
+    return html;
+  }
+
+  function renderHistory(v, entries) {
+    var html = entries.length > 4 ? '<input id="hist-q" class="search" type="search" data-v="' + esc(v.id) + '" placeholder="Szukaj w historii (np. olej, klocki)…" value="' + esc(S.q) + '">' : '';
+    return html + '<div id="hist-list">' + historyList(v, entries) + '</div>';
+  }
+  function historyList(v, entries) {
+    var u = unitOf(v), q = S.q.trim().toLowerCase();
+    var list = sortEntries(entries);
+    if (q) list = list.filter(function (e) {
+      return [e.work, e.notes, fmtDate(e.date), e.mileage, e.by].join(' ').toLowerCase().indexOf(q) >= 0;
+    });
+    if (!list.length) return '<div class="empty">' + (q ? 'Nic nie znaleziono.' : 'Brak wpisów. Dodaj pierwszą naprawę przyciskiem na dole.') + '</div>';
+    var html = '<ol class="timeline">';
+    list.forEach(function (e) {
+      var next = '';
+      if (e.next && (e.next.km != null || e.next.date)) {
+        var bits = [];
+        if (e.next.km != null) bits.push(fmtNum(e.next.km) + ' ' + u);
+        if (e.next.date) bits.push(fmtDate(e.next.date));
+        next = '<div class="tnext"><span class="chip">Następny serwis: ' + esc(bits.join(' / ')) + '</span>' +
+          (e.next.done ? '<span class="chip lv-done">zrobione</span>' : '') + '</div>';
+      }
+      html += '<li class="titem"><button class="tcard" data-act="entry-edit" data-id="' + esc(e.id) + '">' +
+        '<div class="thead"><span class="tdate num">' + esc(e.date ? fmtDate(e.date) : 'bez daty') + '</span>' +
+        (e.mileage != null ? '<span class="tkm num">' + fmtNum(e.mileage) + ' ' + u + '</span>' : '') +
+        (e.by && e.by !== 'arkusz' ? '<span class="tby">' + esc(e.by) + '</span>' : '') + '</div>' +
+        '<div class="twork">' + esc(e.work || '—') + '</div>' +
+        (e.notes ? '<div class="tnotes">' + esc(e.notes) + '</div>' : '') +
+        next + '</button></li>';
+    });
+    return html + '</ol>';
+  }
+
+  function renderReminders(v, rems) {
+    var html = '';
+    if (!rems.length) {
+      html += '<div class="empty">Brak przypomnień. Pojawią się, gdy przy naprawie wpiszesz następny serwis (przebieg lub datę) albo w danych pojazdu datę OC / przeglądu.</div>';
+    } else {
+      html += '<div class="rlist">' + rems.map(function (r) {
+        return remRow(r, {
+          actions: function (r) {
+            var a = '';
+            if (r.kind === 'service') a += '<button class="btn btn-sm" data-act="rem-done" data-id="' + esc(r.entry.id) + '">' + icon('check') + 'Zrobione</button>';
+            if (r.date) a += '<button class="btn btn-sm" data-act="ics" data-v="' + esc(v.id) + '" data-kind="' + r.kind + '" data-id="' + esc(r.entry ? r.entry.id : '') + '">' + icon('cal') + 'Do kalendarza</button>';
+            if (r.kind !== 'service') a += '<button class="btn btn-sm" data-act="vehicle-edit" data-id="' + esc(v.id) + '">' + icon('edit') + 'Zmień datę</button>';
+            return a ? '<div class="actions" style="margin-top:10px;gap:8px">' + a + '</div>' : '';
+          }
+        });
+      }).join('') + '</div>';
+    }
+    html += '<p class="hint" style="margin-top:14px">Ostrzeżenie pojawia się ' + fmtNum(warnFor(v)) + ' ' + unitOf(v) + ' przed terminem kilometrowym i ' + DATE_WARN_DAYS + ' dni przed datą. Próg zmienisz w „Dane → Edytuj dane”.</p>';
+    return html;
+  }
+
+  function statusOf(id) { return STATUSES.filter(function (s) { return s.id === id; })[0] || STATUSES[4]; }
+  function renderTasks(v, tasks) {
+    var order = {};
+    STATUSES.forEach(function (s, i) { order[s.id] = i; });
+    var open = tasks.filter(function (t) { return t.status !== 'zrobione'; }).sort(function (a, b) { return order[a.status] - order[b.status]; });
+    var done = tasks.filter(function (t) { return t.status === 'zrobione'; });
+    var item = function (t) {
+      var s = statusOf(t.status);
+      return '<button class="task' + (t.status === 'zrobione' ? ' done' : '') + '" data-act="task-edit" data-id="' + esc(t.id) + '">' +
+        '<span class="task-dot" style="background:' + s.color + '"></span>' +
+        '<span class="task-text">' + esc(t.text) + '<div class="task-status">' + esc(s.label) + (t.by && t.by !== 'arkusz' ? ' · ' + esc(t.by) : '') + '</div></span></button>';
+    };
+    var html = '';
+    html += open.length ? '<div class="tasks">' + open.map(item).join('') + '</div>' : '<div class="empty">Nic do zrobienia.</div>';
+    if (done.length) html += '<details class="donebox"><summary>Zrobione (' + done.length + ')</summary><div class="tasks">' + done.map(item).join('') + '</div></details>';
+    html += '<div class="legend">' + STATUSES.map(function (s) { return '<span><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>'; }).join('') + '</div>';
+    return html;
+  }
+
+  function renderSpecs(v) {
+    var u = unitOf(v), html = '';
+    var specs = (v.specs || []).filter(function (s) { return s && (s[0] || s[1]); });
+    html += '<div class="card"><h3>Dane pojazdu</h3>';
+    if (specs.length) {
+      html += '<div class="kv">' + specs.map(function (s) { return '<div class="k">' + esc(s[0] || 'Info') + '</div><div>' + esc(s[1]) + '</div>'; }).join('') + '</div>';
+    } else html += '<p class="muted">Brak danych.</p>';
+    html += '</div>';
+    var oc = v.insurance || {}, bt = v.inspection || {};
+    var iv = v.interval || {};
+    html += '<div class="card"><h3>Terminy</h3><div class="kv">' +
+      '<div class="k">Ubezpieczenie OC</div><div>' + (oc.until ? esc(fmtDate(oc.until)) : '—') + (oc.note ? '<div class="small muted">' + esc(oc.note) + '</div>' : '') + '</div>' +
+      '<div class="k">Badanie techniczne</div><div>' + (bt.until ? esc(fmtDate(bt.until)) : '—') + (bt.note ? '<div class="small muted">' + esc(bt.note) + '</div>' : '') + '</div>' +
+      '<div class="k">Serwis co</div><div>' + [iv.km ? fmtNum(iv.km) + ' ' + u : '', iv.months ? iv.months + ' mies.' : ''].filter(Boolean).join(' albo ') +
+      (iv.text ? '<div class="small muted">' + esc(iv.text) + '</div>' : '') + (!iv.km && !iv.months && !iv.text ? '—' : '') + '</div>' +
+      '<div class="k">Rodzaj</div><div>' + esc(KINDS[v.kind] || '—') + ' · ' + esc(UNITS[v.unit] || '') + '</div>' +
+      '</div></div>';
+    if (v.notes) html += '<div class="card"><h3>Notatki</h3><div class="pre">' + esc(v.notes) + '</div></div>';
+    return html;
+  }
+
+  function renderGuide() {
+    return '<div class="pagehead"><a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a><h1>Ściąga</h1></div>' +
+      '<div class="card"><h3>Wymiany co ile (orientacyjnie)</h3><table class="gtable">' +
+      GUIDE.map(function (g) { return '<tr><td>' + esc(g[0]) + '</td><td>' + esc(g[1]) + '</td></tr>'; }).join('') +
+      '</table></div>' +
+      '<div class="card"><h3>Strony z częściami i poradami</h3><table class="gtable">' +
+      LINKS.map(function (l) { return '<tr><td><a href="' + esc(l[1]) + '" target="_blank" rel="noopener">' + esc(l[0]) + '</a></td><td></td></tr>'; }).join('') +
+      '</table><p class="hint">Części najlepiej kupować przez przeglądarkę.</p></div>' +
+      '<div class="card"><h3>Legenda listy „Do zrobienia”</h3><div class="legend" style="flex-direction:column;margin:8px 0 12px">' +
+      STATUSES.map(function (s) { return '<span><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>'; }).join('') + '</div></div>';
+  }
+
+  /* ------------------------------------------------------------------ routing i render */
+  function parseRoute() {
+    var p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+    if (p[0] === 'v' && p[1]) return { name: 'vehicle', id: p[1], tab: p[2] || 'historia' };
+    if (p[0] === 'sciaga') return { name: 'guide' };
+    return { name: 'home' };
+  }
+  function setThemeColor(c) {
+    var m = document.querySelector('meta[name="theme-color"]');
+    if (m) m.setAttribute('content', c);
+  }
+  function render() {
+    var main = $('#main');
+    var active = document.activeElement, activeId = null, selStart = null;
+    if (active && main.contains(active) && active.id) { activeId = active.id; try { selStart = active.selectionStart; } catch (e) { /* */ } }
+    var html, theme = BG;
+    if (!backend()) {
+      html = renderSetup();
+    } else {
+      var r = parseRoute();
+      if (r.name === 'vehicle') {
+        var v = findVehicle(r.id);
+        if (v) { html = renderVehicle(v, r.tab); theme = normHex(v.color); }
+        else html = '<div class="pagehead"><a class="plain-back" href="#/">' + icon('back') + '</a><h1>Nie ma takiego pojazdu</h1></div><p class="muted">Mógł zostać usunięty.</p>';
+      } else if (r.name === 'guide') html = renderGuide();
+      else html = renderHome();
+    }
+    main.innerHTML = html;
+    setThemeColor(theme);
+    if (activeId) {
+      var el = document.getElementById(activeId);
+      if (el) { el.focus(); try { if (selStart != null) el.setSelectionRange(selStart, selStart); } catch (e) { /* */ } }
+    }
+  }
+
+  var prevRoute = null;
+  function onRoute() {
+    var r = parseRoute();
+    var samePage = prevRoute && prevRoute.name === r.name && prevRoute.id === r.id;
+    var enteringVehicle = r.name === 'vehicle' && !samePage;
+    prevRoute = r;
+    if (!samePage) { S.q = ''; closeAllModals(); }
+    render();
+    if (!samePage) window.scrollTo(0, 0);
+    if (enteringVehicle && backend()) {
+      var v = findVehicle(r.id);
+      if (v && v.unit !== 'none') openMileage(v);
+    }
+  }
+
+  /* ------------------------------------------------------------------ okna (modale) */
+  var stack = [];
+  function closeBtn() { return '<button type="button" class="xbtn" data-close aria-label="Zamknij">' + icon('x') + '</button>'; }
+  function openModal(html, opts) {
+    opts = opts || {};
+    var w = document.createElement('div');
+    w.className = 'overlay';
+    if (opts.style) w.setAttribute('style', opts.style);
+    w.innerHTML = '<div class="sheet" role="dialog" aria-modal="true">' + html + '</div>';
+    w.addEventListener('click', function (e) {
+      if (e.target === w && opts.dismissible !== false) closeModal(w);
+      if (e.target.closest && e.target.closest('[data-close]')) closeModal(w);
+    });
+    $('#modals').appendChild(w);
+    stack.push(w);
+    document.body.style.overflow = 'hidden';
+    if (opts.onMount) opts.onMount(w);
+    var f = w.querySelector('[data-autofocus]');
+    if (f) setTimeout(function () { f.focus(); }, 80);
+    return w;
+  }
+  function closeModal(w) {
+    w = w || stack[stack.length - 1];
+    if (!w) return;
+    var i = stack.indexOf(w);
+    if (i >= 0) stack.splice(i, 1);
+    if (w.parentNode) w.parentNode.removeChild(w);
+    if (!stack.length) document.body.style.overflow = '';
+  }
+  function closeAllModals() { while (stack.length) closeModal(stack[stack.length - 1]); }
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && stack.length) closeModal(); });
+
+  var toastTimer = null;
+  function toast(msg) {
+    var t = $('#toast');
+    t.textContent = msg;
+    t.className = 'show';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.className = ''; }, 2600);
+  }
+
+  /* ---------- przebieg */
+  function openMileage(v) {
+    var u = unitOf(v), last = v.mileage;
+    var html = '<div class="sheet-accent"></div>' +
+      '<div class="sheet-head"><div><h2>' + (u === 'mth' ? 'Ile jest motogodzin?' : 'Jaki jest teraz przebieg?') + '</h2><p>' + esc(v.name) + '</p></div>' + closeBtn() + '</div>' +
+      '<form id="m-form" novalidate>' +
+      '<input class="big-input" id="m-val" inputmode="' + (u === 'mth' ? 'decimal' : 'numeric') + '" autocomplete="off" placeholder="' + (last && last.value != null ? esc(fmtNum(last.value)) : '0') + '" data-autofocus aria-label="Aktualny przebieg">' +
+      '<div class="unit-tag num">' + (u === 'mth' ? 'motogodziny' : 'kilometry') +
+      (last && last.value != null ? '<br>ostatnio: ' + fmtNum(last.value) + ' ' + u + ' (' + esc(fmtDate(last.date)) + (last.by && last.by !== 'arkusz' ? ', ' + esc(last.by) : '') + ')' : '') + '</div>' +
+      '<div id="m-err" class="hint" style="color:#ff8a8a;text-align:center"></div>' +
+      '<div class="actions"><button type="button" class="btn" data-close>Pomiń</button><button type="submit" class="btn btn-car">Zapisz przebieg</button></div>' +
+      '</form>';
+    openModal(html, {
+      style: carVars(v.color),
+      onMount: function (w) {
+        $('#m-form', w).addEventListener('submit', function (e) {
+          e.preventDefault();
+          var val = parseNum($('#m-val', w).value);
+          if (val == null) { closeModal(w); return; }
+          if (isNaN(val) || val < 0) { $('#m-err', w).textContent = 'Wpisz samą liczbę, np. 160500'; return; }
+          if (last && last.value != null && val < Number(last.value) &&
+            !confirm('Nowy przebieg (' + fmtNum(val) + ') jest mniejszy niż poprzedni (' + fmtNum(last.value) + '). Zapisać mimo to?')) return;
+          commit({ t: 'mileage', id: v.id, value: val, date: todayISO() });
+          closeModal(w);
+          afterMileage(v.id);
+        });
+      }
+    });
+  }
+  function afterMileage(id) {
+    var v = findVehicle(id);
+    if (!v) return;
+    var due = remindersFor(v).filter(function (r) { return r.level !== 'ok'; });
+    if (!due.length) { toast('Zapisano przebieg ✓'); return; }
+    var kmLevel = function (r) { var p = r.parts.filter(function (x) { return x.type === 'km'; })[0]; return p ? p.level : 'ok'; };
+    var km = due.filter(function (r) { return kmLevel(r) !== 'ok'; });
+    var others = due.filter(function (r) { return km.indexOf(r) < 0; });
+    var overdue = km.length ? km.some(function (r) { return kmLevel(r) === 'overdue'; }) : due.some(function (r) { return r.level === 'overdue'; });
+    var title = km.length ? (overdue ? 'Czas na serwis!' : 'Zbliża się serwis') : 'Pamiętaj o terminach';
+    var html = '<div class="sheet-head"><div><div class="alert-icon ' + (overdue ? 'bad' : 'warn') + '">' + icon(km.length ? 'wrench' : 'alert') + '</div>' +
+      '<h2>' + title + '</h2><p>' + esc(v.name) + ' · ' + fmtNum(v.mileage.value) + ' ' + unitOf(v) + '</p></div>' + closeBtn() + '</div>' +
+      (km.length ? '<div class="rlist">' + km.map(function (r) { return remRow(r); }).join('') + '</div>' : '') +
+      (others.length ? (km.length ? '<h3 class="small muted" style="margin:16px 2px 8px;text-transform:uppercase;letter-spacing:.08em">Inne terminy</h3>' : '') +
+        '<div class="rlist">' + others.map(function (r) { return remRow(r); }).join('') + '</div>' : '') +
+      '<div class="actions"><button class="btn btn-car" data-close>OK, rozumiem</button></div>';
+    openModal(html, { style: carVars(v.color) });
+    notify(title + ' – ' + v.name, km.concat(others).map(function (r) { return r.title + ': ' + partsText(r); }).join('\n'), 'ph-' + v.id);
+  }
+
+  /* ---------- wpis (naprawa / serwis) */
+  function openEntry(v, entry) {
+    var u = unitOf(v), isNew = !entry, e = entry || {}, iv = v.interval || {};
+    var next = e.next || {};
+    var open = data().entries.filter(function (x) {
+      return x.vehicleId === v.id && x.next && !x.next.done && x.id !== e.id && (x.next.km != null || x.next.date);
+    });
+    var dateVal = isFullDate(e.date) ? e.date : (isNew ? todayISO() : '');
+    var kmDefault = isNew ? (v.mileage && v.mileage.value != null ? v.mileage.value : '') : (e.mileage == null ? '' : e.mileage);
+    var html = '<div class="sheet-accent"></div>' +
+      '<div class="sheet-head"><div><h2>' + (isNew ? 'Nowa naprawa / serwis' : 'Edytuj wpis') + '</h2><p>' + esc(v.name) + '</p></div>' + closeBtn() + '</div>' +
+      '<form id="e-form" novalidate>' +
+      '<div class="row">' +
+      '<label class="field"><span>Data</span><input id="e-date" type="date" value="' + esc(dateVal) + '">' +
+      (!isNew && e.date && !isFullDate(e.date) ? '<div class="hint">w arkuszu: ' + esc(e.date) + ' (zostaw puste, żeby nie zmieniać)</div>' : '') + '</label>' +
+      (v.unit !== 'none' ? '<label class="field"><span>' + (u === 'mth' ? 'Motogodziny' : 'Przebieg (km)') + '</span><input id="e-km" inputmode="' + (u === 'mth' ? 'decimal' : 'numeric') + '" value="' + esc(kmDefault === '' ? '' : String(kmDefault)) + '" placeholder="np. 160500"></label>' : '') +
+      '</div>' +
+      '<label class="field"><span>Co było zrobione</span><textarea id="e-work" placeholder="np. olej Castrol 5W30, filtr oleju, filtr kabinowy" data-autofocus>' + esc(e.work || '') + '</textarea></label>' +
+      '<label class="field"><span>Uwagi (opcjonalnie)</span><textarea id="e-notes" style="min-height:64px" placeholder="np. kto robił, cena, co kupić następnym razem">' + esc(e.notes || '') + '</textarea></label>' +
+      '<fieldset class="fieldset"><legend>Następny serwis – przypomnienie</legend>' +
+      (v.unit !== 'none' ? '<label class="field"><span>Przy przebiegu (' + u + ')</span><div class="inline"><input id="e-nkm" inputmode="' + (u === 'mth' ? 'decimal' : 'numeric') + '" value="' + esc(next.km == null ? '' : String(next.km)) + '" placeholder="np. 175000">' +
+        (iv.km ? '<button type="button" class="btn" data-plus-km="' + iv.km + '">+' + fmtNum(iv.km) + '</button>' : '') + '</div></label>' : '') +
+      '<label class="field"><span>Albo do daty</span><div class="inline"><input id="e-ndate" type="date" value="' + esc(next.date || '') + '">' +
+      (iv.months ? '<button type="button" class="btn" data-plus-months="' + iv.months + '">+' + iv.months + ' mies.</button>' : '') + '</div></label>' +
+      '<label class="field"><span>Czego dotyczy (opcjonalnie)</span><input id="e-nnote" value="' + esc(next.note || '') + '" placeholder="np. olej i filtry, filtr gazu"></label>' +
+      (!isNew && (next.km != null || next.date) ? '<label class="check"><input type="checkbox" id="e-ndone"' + (next.done ? ' checked' : '') + '><span>To przypomnienie jest już zrobione</span></label>' : '') +
+      '</fieldset>' +
+      (open.length ? '<fieldset class="fieldset"><legend>Ta naprawa załatwia wcześniejsze przypomnienie?</legend>' +
+        open.map(function (x) {
+          var bits = [];
+          if (x.next.km != null) bits.push(fmtNum(x.next.km) + ' ' + u);
+          if (x.next.date) bits.push(fmtDate(x.next.date));
+          return '<label class="check"><input type="checkbox" class="e-close" value="' + esc(x.id) + '"><span>' + esc(x.next.note || summarize(x.work, 60)) +
+            '<div class="small muted">termin: ' + esc(bits.join(' / ')) + ' · wpis z ' + esc(fmtDate(x.date)) + '</div></span></label>';
+        }).join('') + '</fieldset>' : '') +
+      '<div id="e-err" class="notice err hidden"></div>' +
+      '<div class="actions">' +
+      (!isNew ? '<button type="button" class="btn btn-danger" id="e-del">Usuń</button>' : '') +
+      '<button type="button" class="btn" data-close>Anuluj</button>' +
+      '<button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div>' +
+      (!isNew && (e.by || e.createdAt) ? '<p class="hint">Dodane: ' + esc(e.by === 'arkusz' ? 'z arkusza' : (e.by || '')) + (e.editedBy ? ' · ostatnio zmienione: ' + esc(e.editedBy) + ', ' + esc(fmtDateTime(e.updatedAt)) : '') + '</p>' : '') +
+      '</form>';
+    openModal(html, {
+      style: carVars(v.color),
+      dismissible: false,
+      onMount: function (w) {
+        var pk = w.querySelector('[data-plus-km]');
+        if (pk) pk.addEventListener('click', function () {
+          var base = parseNum(($('#e-km', w) || {}).value);
+          if (base == null || isNaN(base)) base = v.mileage && v.mileage.value != null ? Number(v.mileage.value) : 0;
+          $('#e-nkm', w).value = String(Math.round((base + Number(pk.getAttribute('data-plus-km'))) * 10) / 10);
+        });
+        var pm = w.querySelector('[data-plus-months]');
+        if (pm) pm.addEventListener('click', function () {
+          var base = $('#e-date', w).value || todayISO();
+          $('#e-ndate', w).value = addMonths(base, Number(pm.getAttribute('data-plus-months')));
+        });
+        var del = $('#e-del', w);
+        if (del) del.addEventListener('click', function () {
+          if (!confirm('Usunąć ten wpis? Tego nie da się cofnąć.')) return;
+          commit({ t: 'entry.del', id: e.id });
+          closeModal(w);
+          toast('Usunięto wpis');
+        });
+        $('#e-form', w).addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          var err = $('#e-err', w);
+          var work = $('#e-work', w).value.trim();
+          var km = $('#e-km', w) ? parseNum($('#e-km', w).value) : null;
+          var nkm = $('#e-nkm', w) ? parseNum($('#e-nkm', w).value) : null;
+          var date = $('#e-date', w).value;
+          var ndate = $('#e-ndate', w).value;
+          var problems = [];
+          if (!work && km == null) problems.push('Wpisz, co było zrobione.');
+          if (km != null && isNaN(km)) problems.push('Przebieg musi być liczbą, np. 160500.');
+          if (nkm != null && isNaN(nkm)) problems.push('Przebieg następnego serwisu musi być liczbą.');
+          if (problems.length) { err.textContent = problems.join(' '); err.classList.remove('hidden'); return; }
+          var ent = isNew ? { id: uid(), vehicleId: v.id, createdAt: nowISO(), by: who() } : clone(e);
+          ent.date = date || (isNew ? todayISO() : e.date);
+          ent.approxDate = isFullDate(ent.date) ? ent.date : (e.approxDate || null);
+          ent.mileage = km;
+          ent.work = work || 'stan licznika';
+          ent.notes = $('#e-notes', w).value.trim();
+          if (nkm != null || ndate) {
+            var doneEl = $('#e-ndone', w);
+            ent.next = { km: nkm, date: ndate || null, done: doneEl ? doneEl.checked : false, note: $('#e-nnote', w).value.trim() };
+          } else ent.next = null;
+          ent.updatedAt = nowISO();
+          if (!isNew) ent.editedBy = who();
+          var ops = [{ t: 'entry.put', entry: ent }];
+          $$('.e-close', w).forEach(function (c) { if (c.checked) ops.push({ t: 'next.done', id: c.value, done: true }); });
+          var cur = v.mileage && v.mileage.value != null ? Number(v.mileage.value) : null;
+          if (km != null && v.unit !== 'none' && (cur == null || km > cur)) ops.push({ t: 'mileage', id: v.id, value: km, date: isFullDate(ent.date) ? ent.date : todayISO() });
+          commit(ops);
+          closeModal(w);
+          toast(isNew ? 'Dodano wpis ✓' : 'Zapisano zmiany ✓');
+        });
+      }
+    });
+  }
+
+  /* ---------- zadania */
+  function openTask(v, task) {
+    var isNew = !task, t = task || { status: 'kup_montaz' };
+    var html = '<div class="sheet-accent"></div>' +
+      '<div class="sheet-head"><div><h2>' + (isNew ? 'Nowe zadanie' : 'Zadanie') + '</h2><p>' + esc(v.name) + '</p></div>' + closeBtn() + '</div>' +
+      '<form id="t-form" novalidate>' +
+      '<label class="field"><span>Co trzeba zrobić / kupić</span><textarea id="t-text" style="min-height:70px" data-autofocus placeholder="np. wymiana klocków hamulcowych">' + esc(t.text || '') + '</textarea></label>' +
+      '<div class="field"><span>Status</span><div class="status-opts">' +
+      STATUSES.map(function (s) {
+        return '<button type="button" class="status-opt' + (s.id === t.status ? ' sel' : '') + '" data-status="' + s.id + '"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</button>';
+      }).join('') + '</div></div>' +
+      '<div class="actions">' + (!isNew ? '<button type="button" class="btn btn-danger" id="t-del">Usuń</button>' : '') +
+      '<button type="button" class="btn" data-close>Anuluj</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div>' +
+      '</form>';
+    openModal(html, {
+      style: carVars(v.color),
+      dismissible: false,
+      onMount: function (w) {
+        var status = t.status;
+        $$('.status-opt', w).forEach(function (b) {
+          b.addEventListener('click', function () {
+            status = b.getAttribute('data-status');
+            $$('.status-opt', w).forEach(function (x) { x.classList.toggle('sel', x === b); });
+          });
+        });
+        var del = $('#t-del', w);
+        if (del) del.addEventListener('click', function () {
+          if (!confirm('Usunąć to zadanie?')) return;
+          commit({ t: 'task.del', id: t.id }); closeModal(w); toast('Usunięto zadanie');
+        });
+        $('#t-form', w).addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          var text = $('#t-text', w).value.trim();
+          if (!text) { $('#t-text', w).focus(); return; }
+          var nt = isNew ? { id: uid(), vehicleId: v.id, createdAt: nowISO(), by: who() } : clone(t);
+          nt.text = text; nt.status = status; nt.updatedAt = nowISO();
+          commit({ t: 'task.put', task: nt });
+          closeModal(w);
+          toast('Zapisano ✓');
+        });
+      }
+    });
+  }
+
+  /* ---------- pojazd */
+  function specsToText(specs) {
+    return (specs || []).map(function (s) { return s[0] ? s[0] + ': ' + s[1] : s[1]; }).join('\n');
+  }
+  function textToSpecs(txt) {
+    return txt.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).map(function (l) {
+      var i = l.indexOf(':');
+      return i > 0 && i < 40 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : ['', l];
+    });
+  }
+  function openVehicle(v) {
+    var isNew = !v;
+    v = v || { name: '', color: '#FF0000', kind: 'car', unit: 'km', specs: [], interval: { km: 15000, months: 12, text: '' }, warn: 1500,
+      insurance: { until: '', note: '' }, inspection: { until: '', note: '' }, notes: '' };
+    var iv = v.interval || {}, oc = v.insurance || {}, bt = v.inspection || {};
+    var opt = function (obj, sel) {
+      return Object.keys(obj).map(function (k) { return '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + esc(obj[k]) + '</option>'; }).join('');
+    };
+    var html = '<div class="sheet-accent"></div>' +
+      '<div class="sheet-head"><div><h2>' + (isNew ? 'Nowy pojazd' : 'Dane pojazdu') + '</h2>' + (isNew ? '' : '<p>' + esc(v.name) + '</p>') + '</div>' + closeBtn() + '</div>' +
+      '<form id="v-form" novalidate>' +
+      '<label class="field"><span>Nazwa</span><input id="v-name" value="' + esc(v.name) + '" placeholder="np. Skoda Octavia 2019" data-autofocus></label>' +
+      '<div class="field"><span>Kolor pojazdu (kolor szczegółów w aplikacji)</span><input id="v-color" type="color" value="' + esc(normHex(v.color).toLowerCase()) + '">' +
+      '<div class="swatches">' + PRESET_COLORS.map(function (c) {
+        return '<button type="button" class="swatch' + (normHex(v.color) === c ? ' sel' : '') + '" data-color="' + c + '" style="background:' + c + '" aria-label="Kolor ' + c + '"></button>';
+      }).join('') + '</div></div>' +
+      '<div class="row"><label class="field"><span>Rodzaj</span><select id="v-kind">' + opt(KINDS, v.kind) + '</select></label>' +
+      '<label class="field"><span>Licznik</span><select id="v-unit">' + opt(UNITS, v.unit) + '</select></label></div>' +
+      '<label class="field"><span>Dane (każda informacja w osobnej linii: „Nazwa: wartość”)</span><textarea id="v-specs" style="min-height:130px" placeholder="Nr rej.: TJE00000&#10;VIN: …&#10;Rok produkcji: 2020">' + esc(specsToText(v.specs)) + '</textarea></label>' +
+      '<fieldset class="fieldset"><legend>Serwis okresowy</legend><div class="row">' +
+      '<label class="field"><span>Co ile (km / mth)</span><input id="v-ikm" inputmode="numeric" value="' + esc(iv.km == null ? '' : String(iv.km)) + '"></label>' +
+      '<label class="field"><span>albo co ile miesięcy</span><input id="v-imo" inputmode="numeric" value="' + esc(iv.months == null ? '' : String(iv.months)) + '"></label></div>' +
+      '<label class="field"><span>Opis</span><input id="v-itext" value="' + esc(iv.text || '') + '" placeholder="np. wymiana olejów i filtrów co 15 tys km albo co rok"></label>' +
+      '<label class="field"><span>Ostrzegaj tyle km / mth przed serwisem</span><input id="v-warn" inputmode="numeric" value="' + esc(String(warnFor(v))) + '"></label></fieldset>' +
+      '<fieldset class="fieldset"><legend>Ubezpieczenie OC</legend><div class="row">' +
+      '<label class="field"><span>Ważne do</span><input id="v-oc" type="date" value="' + esc(isFullDate(oc.until) ? oc.until : '') + '"></label>' +
+      '<label class="field"><span>Notatka</span><input id="v-ocn" value="' + esc(oc.note || '') + '" placeholder="np. nr polisy"></label></div></fieldset>' +
+      '<fieldset class="fieldset"><legend>Badanie techniczne</legend><div class="row">' +
+      '<label class="field"><span>Ważne do</span><input id="v-bt" type="date" value="' + esc(isFullDate(bt.until) ? bt.until : '') + '"></label>' +
+      '<label class="field"><span>Notatka</span><input id="v-btn" value="' + esc(bt.note || '') + '"></label></div></fieldset>' +
+      '<label class="field"><span>Notatki</span><textarea id="v-notes" style="min-height:70px">' + esc(v.notes || '') + '</textarea></label>' +
+      '<div id="v-err" class="notice err hidden"></div>' +
+      '<div class="actions">' + (!isNew ? '<button type="button" class="btn btn-danger" id="v-del">Usuń pojazd</button>' : '') +
+      '<button type="button" class="btn" data-close>Anuluj</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div>' +
+      '</form>';
+    var w = openModal(html, {
+      style: carVars(v.color),
+      dismissible: false,
+      onMount: function (w) {
+        var colorIn = $('#v-color', w);
+        var setColor = function (c) {
+          c = normHex(c);
+          colorIn.value = c.toLowerCase();
+          w.setAttribute('style', carVars(c));
+          $$('.swatch', w).forEach(function (s) { s.classList.toggle('sel', s.getAttribute('data-color') === c); });
+        };
+        colorIn.addEventListener('input', function () { setColor(colorIn.value); });
+        $$('.swatch', w).forEach(function (s) { s.addEventListener('click', function () { setColor(s.getAttribute('data-color')); }); });
+        var del = $('#v-del', w);
+        if (del) del.addEventListener('click', function () {
+          var ans = prompt('Usunięcie pojazdu skasuje też całą jego historię napraw i zadania.\nAby potwierdzić, wpisz: USUŃ');
+          if (!ans || ans.trim().toUpperCase() !== 'USUŃ') return;
+          commit({ t: 'vehicle.del', id: v.id });
+          closeModal(w);
+          location.hash = '#/';
+          toast('Usunięto pojazd');
+        });
+        $('#v-form', w).addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          var name = $('#v-name', w).value.trim();
+          var err = $('#v-err', w);
+          if (!name) { err.textContent = 'Podaj nazwę pojazdu.'; err.classList.remove('hidden'); return; }
+          var num = function (id) { var n = parseNum($(id, w).value); return n == null || isNaN(n) ? null : n; };
+          var fields = {
+            name: name,
+            color: normHex(colorIn.value),
+            kind: $('#v-kind', w).value,
+            unit: $('#v-unit', w).value,
+            specs: textToSpecs($('#v-specs', w).value),
+            interval: { km: num('#v-ikm'), months: num('#v-imo'), text: $('#v-itext', w).value.trim() },
+            warn: num('#v-warn'),
+            insurance: { until: $('#v-oc', w).value || '', note: $('#v-ocn', w).value.trim() },
+            inspection: { until: $('#v-bt', w).value || '', note: $('#v-btn', w).value.trim() },
+            notes: $('#v-notes', w).value.trim()
+          };
+          if (isNew) {
+            var id = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'pojazd';
+            if (findVehicle(id)) id += '-' + uid().slice(0, 4);
+            var maxOrder = data().vehicles.reduce(function (m, x) { return Math.max(m, x.order || 0); }, 0);
+            var nv = Object.assign({ id: id, order: maxOrder + 1, mileage: null, createdAt: nowISO(), updatedAt: nowISO() }, fields);
+            commit({ t: 'vehicle.add', vehicle: nv });
+            closeModal(w);
+            location.hash = '#/v/' + encodeURIComponent(id);
+          } else {
+            commit({ t: 'vehicle.patch', id: v.id, fields: fields });
+            closeModal(w);
+            toast('Zapisano dane pojazdu ✓');
+          }
+        });
+      }
+    });
+    return w;
+  }
+
+  /* ---------- ustawienia */
+  function openSettings() {
+    var n = S.pending.length;
+    var notifState = !('Notification' in window) ? 'unsupported' : Notification.permission;
+    var html = '<div class="sheet-head"><div><h2>Ustawienia</h2><p>Petrolheads ' + APP_VERSION + '</p></div>' + closeBtn() + '</div>' +
+      '<div class="notice' + (S.status === 'error' ? ' err' : '') + '">' +
+      '<p><b>Synchronizacja</b>' + (TEST_SEED ? ' (tryb testowy – zapis tylko w tej przeglądarce)' : '') + '</p>' +
+      '<p class="muted small">Dane: ' + esc(TEST_SEED ? TEST_SEED : S.cfg.repo) + '<br>Ostatnia synchronizacja: ' + esc(fmtDateTime(S.lastSync)) +
+      '<br>Zmiany czekające na wysłanie: ' + n + '</p>' +
+      (S.error ? '<p class="small" style="color:#ff8a8a">' + esc(errorText(S.error)) + '</p>' : '') +
+      '<div class="actions"><button class="btn btn-sm" id="st-sync">' + icon('sync') + 'Synchronizuj teraz</button></div></div>' +
+      '<form id="st-form" novalidate>' +
+      '<label class="field"><span>Twoje imię (widoczne przy wpisach)</span><input id="st-who" value="' + esc(S.cfg.who) + '"></label>' +
+      (!TEST_SEED ? '<label class="field"><span>Nowy klucz dostępu (zostaw puste, żeby nie zmieniać)</span><input id="st-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>' +
+        '<label class="field"><span>Repozytorium z danymi</span><input id="st-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo) + '"></label>' : '') +
+      '<button class="btn btn-block" type="submit">' + icon('check') + 'Zapisz ustawienia</button></form>' +
+      '<div class="card" style="margin-top:16px"><h3>Powiadomienia</h3><p class="small muted">' +
+      (notifState === 'granted' ? 'Włączone – raz dziennie, przy otwarciu aplikacji, dostaniesz powiadomienie o zbliżających się terminach.' :
+        notifState === 'denied' ? 'Zablokowane w ustawieniach przeglądarki.' :
+          notifState === 'unsupported' ? 'Ta przeglądarka nie obsługuje powiadomień. Na iPhonie działają po dodaniu aplikacji do ekranu początkowego.' :
+            'Aplikacja może pokazywać powiadomienie o zbliżających się terminach przy otwarciu.') + '</p>' +
+      (notifState === 'default' ? '<div class="actions" style="margin:0 0 12px"><button class="btn btn-sm" id="st-notif">Włącz powiadomienia</button></div>' : '') +
+      '<p class="small muted">Terminy z datą (OC, przegląd, serwis) możesz też dodać do kalendarza w telefonie – przycisk „Do kalendarza” w zakładce Przypomnienia.</p></div>' +
+      '<div class="card"><h3>Na ekran początkowy</h3><p class="small muted">Android / Windows (Chrome, Edge): menu ⋮ → „Zainstaluj aplikację” lub „Dodaj do ekranu głównego”.<br>iPhone (Safari): przycisk Udostępnij → „Do ekranu początkowego”.<br>Windows 7: użyj Chrome 109 lub Firefox 115 ESR.</p></div>' +
+      '<div class="card"><h3>Kopia danych</h3><div class="actions" style="margin:6px 0 12px">' +
+      '<button class="btn btn-sm" id="st-export">' + icon('download') + 'Pobierz kopię (JSON)</button>' +
+      '<button class="btn btn-sm" id="st-import">Wczytaj dane z pliku…</button></div></div>' +
+      (!TEST_SEED ? '<div class="actions"><button class="btn btn-danger btn-block" id="st-logout">Odłącz to urządzenie</button></div>' : '');
+    openModal(html, {
+      style: carVars('#e8382d'),
+      onMount: function (w) {
+        $('#st-sync', w).addEventListener('click', function () { closeModal(w); sync().then(function () { toast(S.status === 'ok' ? 'Zsynchronizowano ✓' : errorText(S.error)); }); });
+        $('#st-form', w).addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          S.cfg.who = $('#st-who', w).value.trim();
+          var tok = $('#st-token', w), repo = $('#st-repo', w);
+          var changed = false;
+          if (tok && tok.value.trim()) { S.cfg.token = tok.value.trim(); changed = true; }
+          if (repo && repo.value.trim() && repo.value.trim() !== S.cfg.repo) {
+            S.cfg.repo = repo.value.trim(); changed = true;
+            S.base = null; S.sha = null; S.missing = false; persist();
+          }
+          saveCfg();
+          closeModal(w);
+          recompute(); render();
+          toast('Zapisano ustawienia ✓');
+          if (changed) sync();
+        });
+        var nb = $('#st-notif', w);
+        if (nb) nb.addEventListener('click', function () {
+          Notification.requestPermission().then(function (p) {
+            closeModal(w);
+            if (p === 'granted') { store.del('notified'); toast('Powiadomienia włączone ✓'); maybeNotify(); }
+          });
+        });
+        $('#st-export', w).addEventListener('click', exportData);
+        $('#st-import', w).addEventListener('click', function () { closeModal(w); importData(); });
+        var lo = $('#st-logout', w);
+        if (lo) lo.addEventListener('click', function () {
+          var msg = S.pending.length ? 'Uwaga: ' + S.pending.length + ' zmian nie zostało jeszcze wysłanych i przepadną.\n' : '';
+          if (!confirm(msg + 'Odłączyć to urządzenie? Klucz i kopia danych zostaną usunięte z tego urządzenia (dane w internecie zostają).')) return;
+          ['cfg', 'base', 'sha', 'pending', 'lastSync', 'notified'].forEach(store.del);
+          location.hash = '#/';
+          location.reload();
+        });
+      }
+    });
+  }
+
+  function download(name, text, type) {
+    var blob = new Blob([text], { type: type });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.parentNode.removeChild(a); }, 1000);
+  }
+  function exportData() {
+    download('petrolheads-kopia-' + todayISO() + '.json', JSON.stringify(data(), null, 1), 'application/json');
+  }
+  function importData() {
+    var inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.json,application/json';
+    inp.addEventListener('change', function () {
+      var f = inp.files && inp.files[0];
+      if (!f) return;
+      var rd = new FileReader();
+      rd.onload = function () {
+        try {
+          var d = JSON.parse(rd.result);
+          if (!d || !Array.isArray(d.vehicles)) throw new Error('To nie jest plik z danymi dziennika.');
+          var cnt = d.vehicles.length + ' pojazdów, ' + (d.entries || []).length + ' wpisów, ' + (d.tasks || []).length + ' zadań';
+          var hasData = data().vehicles.length > 0;
+          if (hasData && !confirm('Wczytać plik (' + cnt + ')?\nObecne dane w dzienniku zostaną ZASTĄPIONE dla wszystkich.')) return;
+          commit({ t: 'replace', data: d });
+          toast('Wczytano: ' + cnt);
+        } catch (e) { alert('Nie udało się wczytać pliku: ' + e.message); }
+      };
+      rd.readAsText(f, 'utf-8');
+    });
+    inp.click();
+  }
+
+  /* ---------- kalendarz (.ics) */
+  function icsEscape(s) { return String(s || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[,;]/g, function (c) { return '\\' + c; }); }
+  function makeIcs(r) {
+    var dt = r.date.replace(/-/g, '');
+    var endD = parseISO(r.date);
+    endD.setDate(endD.getDate() + 1);
+    var dtEnd = isoOf(endD).replace(/-/g, '');
+    var stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    var summary = r.v.name + ': ' + r.title;
+    var desc = partsText(r) + (r.note ? ' – ' + r.note : '');
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Petrolheads//dziennik napraw//PL', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+      'BEGIN:VEVENT', 'UID:' + uid() + '@petrolheads', 'DTSTAMP:' + stamp, 'DTSTART;VALUE=DATE:' + dt, 'DTEND;VALUE=DATE:' + dtEnd,
+      'SUMMARY:' + icsEscape(summary), 'DESCRIPTION:' + icsEscape(desc),
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEscape(summary), 'TRIGGER:-P7D', 'END:VALARM',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEscape(summary), 'TRIGGER:-PT15H', 'END:VALARM',
+      'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  }
+
+  /* ---------- powiadomienia systemowe */
+  function notify(title, body, tag) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    var opts = { body: body, tag: tag || 'petrolheads', icon: 'icon-192.png', badge: 'icon-192.png' };
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.ready.then(function (reg) { reg.showNotification(title, opts); }).catch(function () { /* */ });
+    } else {
+      try { new Notification(title, opts); } catch (e) { /* np. Android bez SW */ }
+    }
+  }
+  function maybeNotify() {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if (store.get('notified', null) === todayISO()) return;
+    var due = allDue().filter(function (r) { return r.kind !== 'task'; });
+    if (!due.length) return;
+    store.set('notified', todayISO());
+    notify('Petrolheads: ' + due.length + ' ' + plural(due.length, 'przypomnienie', 'przypomnienia', 'przypomnień'),
+      due.slice(0, 5).map(function (r) { return r.v.name + ' – ' + r.title; }).join('\n'), 'ph-daily');
+  }
+
+  /* ------------------------------------------------------------------ zdarzenia */
+  var installEvt = null;
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); installEvt = e; if (!backend() || parseRoute().name === 'home') render(); });
+  window.addEventListener('appinstalled', function () { installEvt = null; store.set('installHidden', true); render(); });
+
+  var ACTIONS = {
+    settings: function () { openSettings(); },
+    mileage: function (el) { var v = findVehicle(el.getAttribute('data-id')); if (v) openMileage(v); },
+    'entry-add': function (el) { var v = findVehicle(el.getAttribute('data-id')); if (v) openEntry(v, null); },
+    'entry-edit': function (el) {
+      var e = data().entries.filter(function (x) { return x.id === el.getAttribute('data-id'); })[0];
+      if (e) openEntry(findVehicle(e.vehicleId), e);
+    },
+    'task-add': function (el) { var v = findVehicle(el.getAttribute('data-id')); if (v) openTask(v, null); },
+    'task-edit': function (el) {
+      var t = data().tasks.filter(function (x) { return x.id === el.getAttribute('data-id'); })[0];
+      if (t) openTask(findVehicle(t.vehicleId), t);
+    },
+    'vehicle-add': function () { openVehicle(null); },
+    'vehicle-edit': function (el) { var v = findVehicle(el.getAttribute('data-id')); if (v) openVehicle(v); },
+    'rem-done': function (el) {
+      if (!confirm('Oznaczyć to przypomnienie jako zrobione?')) return;
+      commit({ t: 'next.done', id: el.getAttribute('data-id'), done: true });
+      toast('Oznaczono jako zrobione ✓');
+    },
+    ics: function (el) {
+      var v = findVehicle(el.getAttribute('data-v'));
+      if (!v) return;
+      var kind = el.getAttribute('data-kind'), id = el.getAttribute('data-id');
+      var r = remindersFor(v).filter(function (x) { return x.kind === kind && (kind !== 'service' || x.entry.id === id); })[0];
+      if (r && r.date) download('przypomnienie-' + v.id + '.ics', makeIcs(r), 'text/calendar');
+    },
+    'import': function () { importData(); },
+    'toggle-due': function () { S.showAllDue = !S.showAllDue; render(); },
+    'install-hide': function () { store.set('installHidden', true); render(); },
+    install: function () {
+      if (!installEvt) return;
+      installEvt.prompt();
+      installEvt.userChoice.then(function () { installEvt = null; render(); });
+    }
+  };
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!el) return;
+    var fn = ACTIONS[el.getAttribute('data-act')];
+    if (fn) { e.preventDefault(); fn(el, e); }
+  });
+  document.addEventListener('input', function (e) {
+    if (e.target && e.target.id === 'hist-q') {
+      S.q = e.target.value;
+      var v = findVehicle(e.target.getAttribute('data-v')), box = $('#hist-list');
+      if (v && box) box.innerHTML = historyList(v, data().entries.filter(function (x) { return x.vehicleId === v.id; }));
+    }
+  });
+  document.addEventListener('submit', function (e) {
+    if (!e.target || e.target.id !== 'setup-form') return;
+    e.preventDefault();
+    var f = e.target, errBox = $('#s-err');
+    var whoV = $('#s-who').value.trim(), tok = $('#s-token').value.trim(), repo = ($('#s-repo').value || DEFAULT_REPO).trim();
+    if (!whoV || !tok) { errBox.textContent = 'Wpisz imię i klucz dostępu.'; errBox.classList.remove('hidden'); return; }
+    var btn = f.querySelector('button[type="submit"]');
+    btn.disabled = true; btn.textContent = 'Łączenie…';
+    S.cfg = { who: whoV, token: tok, repo: repo };
+    GitHubBackend.get().then(function (r) {
+      saveCfg();
+      if (r.missing) { S.missing = true; S.base = null; S.sha = null; }
+      else { S.missing = false; S.base = r.data; S.sha = r.sha; }
+      S.lastSync = nowISO(); store.set('lastSync', S.lastSync);
+      S.status = 'ok';
+      persist(); recompute(); render();
+      toast('Połączono ✓');
+    }, function (err) {
+      S.cfg.token = '';
+      errBox.textContent = errorText(err);
+      errBox.classList.remove('hidden');
+      btn.disabled = false; btn.textContent = 'Połącz';
+    });
+  });
+
+  window.addEventListener('hashchange', onRoute);
+  window.addEventListener('online', function () { sync(); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') sync(); });
+  setInterval(function () {
+    if (document.visibilityState === 'visible' || S.pending.length) sync();
+  }, 60000);
+
+  if ('serviceWorker' in navigator && !TEST_SEED) {
+    window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { /* */ }); });
+  }
+
+  // start
+  recompute();
+  onRoute();
+  if (backend()) sync();
+})();
