@@ -7,12 +7,14 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.0.0';
+  var APP_VERSION = '1.1.0';
   var DEFAULT_REPO = 'gasparakr-ops/petrolheads-dane';
   var DATA_PATH = 'dane.json';
+  var POLL_MS = 15000; // jak często sprawdzać zmiany innych osób, gdy aplikacja jest na ekranie
   var params = new URLSearchParams(location.search);
   var TEST_SEED = params.get('test'); // tryb testowy: dane z pliku, „serwer” w localStorage
-  var NS = TEST_SEED ? 'ph.test.' : 'ph.';
+  var TEST_DEV = TEST_SEED ? (params.get('dev') || '').replace(/[^\w-]/g, '') : ''; // udawane osobne urządzenie
+  var NS = TEST_SEED ? 'ph.test.' + (TEST_DEV ? TEST_DEV + '.' : '') : 'ph.';
   var BG = '#0f1012';
   var SURFACE = '#18191c';
   var DATE_WARN_DAYS = 30;
@@ -183,7 +185,10 @@
     view: null,
     q: ''
   };
-  if (TEST_SEED && !S.cfg.who) S.cfg.who = 'Test';
+  if (TEST_SEED && !S.cfg.who) S.cfg.who = TEST_DEV || 'Test';
+  // identyfikator tego urządzenia – żeby odróżnić własne zapisy od zmian z innych telefonów
+  var DEVICE = store.get('device', null);
+  if (!DEVICE) { DEVICE = uid(); store.set('device', DEVICE); }
 
   function persist() {
     store.set('base', S.base);
@@ -304,8 +309,11 @@
       return 'https://api.github.com/repos/' + S.cfg.repo.trim() + '/contents/' + DATA_PATH;
     },
     get: function () {
-      var self = this;
-      return self.req(self.url()).then(function (r) {
+      var self = this, h = {};
+      // zapytanie warunkowe: gdy plik się nie zmienił, GitHub odpowiada 304 i nie liczy tego do limitu zapytań
+      if (etag.tag && etag.sha && etag.sha === S.sha) h['If-None-Match'] = etag.tag;
+      return self.req(self.url(), { headers: h }).then(function (r) {
+        if (r.status === 304) return { unchanged: true };
         if (r.status === 404) {
           // brak pliku czy brak repozytorium?
           return self.req('https://api.github.com/repos/' + S.cfg.repo.trim()).then(function (r2) {
@@ -314,7 +322,9 @@
           });
         }
         if (!r.ok) return toErr(r).then(function (e) { throw e; });
+        var tag = r.headers.get('ETag');
         return r.json().then(function (j) {
+          etag = { tag: tag, sha: j.sha };
           if (j.content) return { data: JSON.parse(b64decode(j.content)), sha: j.sha };
           return self.req(j.git_url).then(function (rb) {
             if (!rb.ok) return toErr(rb).then(function (e) { throw e; });
@@ -334,20 +344,27 @@
     }
   };
 
-  // Tryb testowy (?test=plik.json): „serwer” udawany w localStorage, z wykrywaniem konfliktów jak w GitHubie.
+  // Tryb testowy (?test=plik.json[&dev=Mama]): „serwer” udawany w localStorage, wspólny dla wszystkich kart,
+  // z wykrywaniem konfliktów i odpowiedzią 304 jak w GitHubie. Każde ?dev= ma własną kopię danych i kolejkę.
+  var shared = {
+    get: function (k, def) { try { var v = localStorage.getItem('ph.test.' + k); return v == null ? def : JSON.parse(v); } catch (e) { return def; } },
+    set: function (k, v) { try { localStorage.setItem('ph.test.' + k, JSON.stringify(v)); } catch (e) { /* */ } }
+  };
   var LocalBackend = {
     get: function () {
-      var rec = store.get('remote', null);
+      var rec = shared.get('remote', null);
+      shared.set('gets', shared.get('gets', 0) + 1);
+      if (rec && etag.sha && etag.sha === S.sha && etag.tag === rec.sha) return sleep(60).then(function () { return { unchanged: true }; });
       var p = rec ? Promise.resolve(rec) : fetch(TEST_SEED, { cache: 'no-store' }).then(function (r) { return r.json(); })
-        .then(function (d) { var x = { data: d, sha: 'seed' }; store.set('remote', x); return x; });
-      return p.then(function (x) { return sleep(120).then(function () { return clone(x); }); });
+        .then(function (d) { var x = { data: d, sha: 'seed' }; shared.set('remote', x); return x; });
+      return p.then(function (x) { etag = { tag: x.sha, sha: x.sha }; return sleep(120).then(function () { return clone(x); }); });
     },
     put: function (payload, sha, message) {
-      var rec = store.get('remote', null);
+      var rec = shared.get('remote', null);
       if (rec && rec.sha !== sha) return sleep(80).then(function () { throw httpError(409, 'conflict'); });
       var nsha = uid();
-      store.set('remote', { data: payload, sha: nsha });
-      store.set('log', (store.get('log', [])).concat([message]).slice(-100));
+      shared.set('remote', { data: payload, sha: nsha });
+      shared.set('log', (shared.get('log', [])).concat([message]).slice(-100));
       return sleep(120).then(function () { return { sha: nsha }; });
     }
   };
@@ -358,46 +375,68 @@
     return null;
   }
 
-  var syncing = false, syncAgain = false, lastPut = 0, syncTimer = null;
+  var syncing = false, syncAgain = false, lastPut = 0, lastPull = 0, syncTimer = null;
+  var etag = { tag: null, sha: null }; // do zapytań warunkowych (304 = bez zmian)
+  var incoming = null; // opis zmiany, która przyszła z innego urządzenia
   function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(function () { sync({ pull: false }); }, 350); }
   function setStatus(st, err) {
     S.status = st; S.error = err || null;
     var el = $('#sync-pill');
     if (el) el.outerHTML = syncPill();
   }
+  // pobiera dane z serwera; zwraca true, gdy przyszła nowsza wersja
   function pullRemote() {
+    lastPull = Date.now();
     return backend().get().then(function (r) {
-      if (r.missing) { S.missing = true; return; }
+      if (r.unchanged) return false;
+      if (r.missing) { S.missing = true; return false; }
       S.missing = false;
-      if (r.sha === S.sha) return;
+      if (r.sha === S.sha) return false;
       // tuż po zapisie GitHub potrafi chwilę oddawać starszą wersję – nie cofamy się wtedy
-      if (S.base && Date.now() - lastPut < 20000 && r.data.updatedAt && S.base.updatedAt && r.data.updatedAt < S.base.updatedAt) return;
+      if (S.base && Date.now() - lastPut < 20000 && r.data.updatedAt && S.base.updatedAt && r.data.updatedAt < S.base.updatedAt) return false;
+      var ch = r.data && r.data.change;
+      if (S.base && (!ch || ch.dev !== DEVICE)) incoming = (ch && ch.msg) || 'dane zmieniono na innym urządzeniu';
       S.base = r.data; S.sha = r.sha;
       persist();
+      return true;
     });
+  }
+  function authBroken() {
+    return S.status === 'error' && S.error && [401, 403, 404].indexOf(S.error.status) >= 0;
   }
   function commitMessage(ops) {
     var msg = who() + ': ' + describeOp(ops[0]);
     if (ops.length > 1) msg += ' (+' + (ops.length - 1) + ')';
     return msg;
   }
+  // opts.quiet – automatyczne sprawdzanie w tle (co POLL_MS, po powrocie do aplikacji):
+  // bez migania „Zapisywanie…”, nie częściej niż co kilka sekund, bez prób offline i przy złym kluczu.
   function sync(opts) {
     opts = opts || {};
     var pull = opts.pull !== false;
     if (!backend()) return Promise.resolve();
-    if (syncing) { syncAgain = true; return Promise.resolve(); }
+    if (opts.quiet) {
+      if (navigator.onLine === false) return Promise.resolve();
+      if (!S.pending.length && Date.now() - lastPull < 4000) return Promise.resolve();
+      if (authBroken() && Date.now() - lastPull < 5 * 60000) return Promise.resolve();
+    }
+    if (syncing) { if (!opts.quiet) syncAgain = true; return Promise.resolve(); }
     syncing = true;
-    setStatus('syncing');
+    var before = S.status, changed = false;
+    if (S.pending.length || !opts.quiet) setStatus('syncing');
     var tries = 0;
+    function pullMark() { return pullRemote().then(function (c) { if (c) changed = true; }); }
     function step() {
-      if (!S.pending.length) return pull ? pullRemote() : Promise.resolve();
-      var ready = (S.base || S.missing) ? Promise.resolve() : pullRemote();
+      if (!S.pending.length) return pull ? pullMark() : Promise.resolve();
+      var ready = (S.base || S.missing) ? Promise.resolve() : pullMark();
       return ready.then(function () {
         var ops = S.pending.slice();
         var next = normalize(clone(S.base) || emptyData());
         ops.forEach(function (op) { applyOp(next, op); });
         next.updatedAt = nowISO();
-        return backend().put(next, S.missing ? null : S.sha, commitMessage(ops)).then(function (res) {
+        var msg = commitMessage(ops);
+        next.change = { dev: DEVICE, by: who(), msg: msg, at: next.updatedAt };
+        return backend().put(next, S.missing ? null : S.sha, msg).then(function (res) {
           S.base = next; S.sha = res.sha; S.missing = false; lastPut = Date.now();
           S.pending = S.pending.slice(ops.length);
           persist();
@@ -405,7 +444,7 @@
           return step();
         }, function (err) {
           if ((err.status === 409 || err.status === 422) && tries++ < 6) {
-            return sleep(400 * tries).then(pullRemote).then(step);
+            return sleep(400 * tries).then(pullMark).then(step);
           }
           throw err;
         });
@@ -420,7 +459,9 @@
     }).then(function () {
       syncing = false;
       recompute();
-      render();
+      // przerysowujemy tylko, gdy coś się zmieniło – żeby nie gubić przewinięcia, rozwiniętych list itp.
+      if (changed || S.status !== before) render();
+      if (incoming) { toast('Nowa zmiana – ' + incoming, 5000); incoming = null; }
       maybeNotify();
       if (syncAgain) { syncAgain = false; sync(); }
     });
@@ -882,12 +923,12 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && stack.length) closeModal(); });
 
   var toastTimer = null;
-  function toast(msg) {
+  function toast(msg, ms) {
     var t = $('#toast');
     t.textContent = msg;
     t.className = 'show';
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.className = ''; }, 2600);
+    toastTimer = setTimeout(function () { t.className = ''; }, ms || 2600);
   }
 
   /* ---------- przebieg */
@@ -1197,6 +1238,7 @@
       '<p><b>Synchronizacja</b>' + (TEST_SEED ? ' (tryb testowy – zapis tylko w tej przeglądarce)' : '') + '</p>' +
       '<p class="muted small">Dane: ' + esc(TEST_SEED ? TEST_SEED : S.cfg.repo) + '<br>Ostatnia synchronizacja: ' + esc(fmtDateTime(S.lastSync)) +
       '<br>Zmiany czekające na wysłanie: ' + n + '</p>' +
+      '<p class="muted small">Synchronizacja jest automatyczna: Twoje zmiany wysyłają się od razu, a zmiany innych osób pojawiają się same (sprawdzanie co ' + Math.round(POLL_MS / 1000) + ' s, gdy aplikacja jest otwarta, i zawsze po jej włączeniu).</p>' +
       (S.error ? '<p class="small" style="color:#ff8a8a">' + esc(errorText(S.error)) + '</p>' : '') +
       '<div class="actions"><button class="btn btn-sm" id="st-sync">' + icon('sync') + 'Synchronizuj teraz</button></div></div>' +
       '<form id="st-form" novalidate>' +
@@ -1397,7 +1439,8 @@
     GitHubBackend.get().then(function (r) {
       saveCfg();
       if (r.missing) { S.missing = true; S.base = null; S.sha = null; }
-      else { S.missing = false; S.base = r.data; S.sha = r.sha; }
+      else if (!r.unchanged) { S.missing = false; S.base = r.data; S.sha = r.sha; }
+      lastPull = Date.now();
       S.lastSync = nowISO(); store.set('lastSync', S.lastSync);
       S.status = 'ok';
       persist(); recompute(); render();
@@ -1411,11 +1454,28 @@
   });
 
   window.addEventListener('hashchange', onRoute);
+  // Autosynchronizacja: od razu po każdej zmianie (scheduleSync), po powrocie do aplikacji,
+  // po odzyskaniu internetu i co POLL_MS, dopóki aplikacja jest na ekranie.
   window.addEventListener('online', function () { sync(); });
-  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') sync(); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') sync({ quiet: true }); });
+  window.addEventListener('focus', function () { sync({ quiet: true }); });
+  window.addEventListener('pageshow', function (e) { if (e.persisted) sync({ quiet: true }); });
   setInterval(function () {
-    if (document.visibilityState === 'visible' || S.pending.length) sync();
-  }, 60000);
+    if (document.visibilityState === 'visible') sync({ quiet: true });
+    else if (S.pending.length && Date.now() - lastPull > 60000) sync({ quiet: true });
+  }, POLL_MS);
+  // druga karta / okno na tym samym urządzeniu zmieniła dane – wczytaj je, żeby nie nadpisać jej zmian
+  var storageTimer = null;
+  window.addEventListener('storage', function (e) {
+    if (!e.key || e.key.indexOf(NS) !== 0) return;
+    var k = e.key.slice(NS.length);
+    if (k !== 'base' && k !== 'sha' && k !== 'pending') return;
+    clearTimeout(storageTimer);
+    storageTimer = setTimeout(function () {
+      S.base = store.get('base', null); S.sha = store.get('sha', null); S.pending = store.get('pending', []);
+      recompute(); render();
+    }, 60);
+  });
 
   if ('serviceWorker' in navigator && !TEST_SEED) {
     window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { /* */ }); });
