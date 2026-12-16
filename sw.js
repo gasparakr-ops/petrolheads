@@ -1,8 +1,8 @@
 /* Service worker: aplikacja otwiera się też bez internetu.
    Najpierw sieć (żeby zawsze była najnowsza wersja), a gdy jej brak – kopia z pamięci.
    Zapytań do GitHub API nie dotyka – nimi zarządza app.js. */
-var CACHE = 'petrolheads-v2';
-var SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+var CACHE = 'petrolheads-v3';
+var SHELL = ['./', 'index.html', 'styles.css', 'logos.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));

@@ -123,6 +123,14 @@ button { cursor: pointer; }
   position: absolute; top: 46px; right: 14px; min-width: 26px; height: 26px; border-radius: 13px;
   font-size: 13px; font-weight: 800; display: flex; align-items: center; justify-content: center; padding: 0 7px;
 }
+/* znaczek marki: po prawej, na środku części pod paskiem lakieru */
+.vcard-logo {
+  position: absolute; right: 18px; top: calc(50% + 17px); width: 44px; height: 44px;
+  margin-top: -22px; fill: rgba(255, 255, 255, .86); pointer-events: none;
+}
+.vcard.has-logo .vcard-name, .vcard.has-logo .vcard-meta { padding-right: 62px; }
+/* licznik przypomnień jak plakietka na rogu znaczka */
+.vcard.has-logo .vcard-badge { top: calc(50% + 17px - 34px); right: 8px; box-shadow: 0 0 0 3px var(--surface); }
 .vcard-badge.overdue { background: var(--bad); color: #fff; }
 .vcard-badge.soon { background: var(--warn); color: #1a1200; }
 

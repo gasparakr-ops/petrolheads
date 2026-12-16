@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.1.0';
+  var APP_VERSION = '1.2.0';
   var DEFAULT_REPO = 'gasparakr-ops/petrolheads-dane';
   var DATA_PATH = 'dane.json';
   var POLL_MS = 15000; // jak często sprawdzać zmiany innych osób, gdy aplikacja jest na ekranie
@@ -568,6 +568,23 @@
       '</' + endTag + '>';
   }
 
+  /* ------------------------------------------------------------------ znaczki marek (logos.js) */
+  // Marka rozpoznawana po nazwie pojazdu; gdy marki nie ma w logos.js – brak znaczka.
+  function brandOf(v) {
+    var L = window.PH_LOGOS || {};
+    var name = String((v && v.name) || '').toLowerCase();
+    try { name = name.normalize('NFD').replace(/[̀-ͯ]/g, ''); } catch (e) { /* */ }
+    for (var k in L) {
+      if (Object.prototype.hasOwnProperty.call(L, k) && new RegExp('\\b(?:' + L[k].re + ')\\b').test(name)) return L[k];
+    }
+    return null;
+  }
+  function brandLogo(v, cls) {
+    var b = brandOf(v);
+    if (!b) return '';
+    return '<svg class="' + cls + '" viewBox="0 0 24 24" role="img" aria-label="' + esc(b.name) + '"><title>' + esc(b.name) + '</title><path d="' + esc(b.d) + '"/></svg>';
+  }
+
   /* ------------------------------------------------------------------ widoki */
   function syncPill() {
     var st = S.status, n = S.pending.length, txt;
@@ -661,8 +678,9 @@
       var meta = [];
       if (v.unit !== 'none' && v.mileage && v.mileage.value != null) meta.push(fmtNum(v.mileage.value) + ' ' + unitOf(v));
       meta.push(entries.length + ' ' + plural(entries.length, 'wpis', 'wpisy', 'wpisów'));
-      html += '<a class="vcard" href="#/v/' + encodeURIComponent(v.id) + '" style="' + carVars(v.color) + '">' +
-        '<div class="vcard-paint"></div>' +
+      var logo = brandLogo(v, 'vcard-logo');
+      html += '<a class="vcard' + (logo ? ' has-logo' : '') + '" href="#/v/' + encodeURIComponent(v.id) + '" style="' + carVars(v.color) + '">' +
+        '<div class="vcard-paint"></div>' + logo +
         '<div class="vcard-name">' + esc(v.name) + '</div>' +
         '<div class="vcard-meta num">' + esc(meta.join(' · ')) + '</div>' +
         (lastE ? '<div class="vcard-meta small">ostatni wpis: ' + esc(fmtDate(lastE.date || lastE.approxDate)) + '</div>' : '') +
