@@ -1,7 +1,7 @@
 /* Service worker: aplikacja otwiera się też bez internetu.
    Najpierw sieć (żeby zawsze była najnowsza wersja), a gdy jej brak – kopia z pamięci.
    Zapytań do GitHub API nie dotyka – nimi zarządza app.js. */
-var CACHE = 'petrolheads-v4';
+var CACHE = 'petrolheads-v5'; // 1.4.0: usuwanie osób, znaczek Maserati
 var SHELL = ['./', 'index.html', 'styles.css', 'logos.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {

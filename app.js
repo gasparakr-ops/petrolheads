@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.3.0';
+  var APP_VERSION = '1.4.0';
   var DEFAULT_REPO = 'gasparakr-ops/petrolheads-dane';
   var DATA_PATH = 'dane.json';
   var POLL_MS = 15000; // jak często sprawdzać zmiany innych osób, gdy aplikacja jest na ekranie
@@ -62,7 +62,8 @@
     check: '<path d="M20 6L9 17l-5-5"/>',
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
     sync: '<path d="M21 12a9 9 0 0 1-15.5 6.3L3 16M3 12A9 9 0 0 1 18.5 5.7L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/>',
-    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>'
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+    trash: '<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/>'
   };
   function icon(n) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[n] + '</svg>';
@@ -239,6 +240,9 @@
     var n = (u.vehicles || []).filter(function (id) { return findVehicle(id); }).length;
     return n + ' ' + plural(n, 'pojazd', 'pojazdy', 'pojazdów');
   }
+  // usuwać osoby może tylko konto „Kacpo Serwis” (imiona są unikalne – drugiej osoby o tym imieniu nie da się zapisać)
+  var ADMIN_NAME = 'kacpo serwis';
+  function isAdmin(u) { return !!u && normName(u.name) === ADMIN_NAME; }
 
   /* ------------------------------------------------------------------ operacje (scalane z danymi z serwera) */
   function upsert(list, obj) {
@@ -254,6 +258,7 @@
         if (op.data && Array.isArray(op.data.users)) d.users = nd.users; // stary plik bez osób – osoby zostają
         break;
       case 'user.put': upsert(d.users, op.user); break;
+      case 'user.del': d.users = d.users.filter(function (x) { return x.id !== op.id; }); break;
       case 'user.own':
         var ou = d.users.filter(function (x) { return x.id === op.id; })[0];
         if (ou) { ou.vehicles = ou.vehicles || []; if (ou.vehicles.indexOf(op.vehicleId) < 0) ou.vehicles.push(op.vehicleId); }
@@ -299,6 +304,7 @@
       case 'mileage': return 'przebieg ' + fmtNum(op.value) + ' (' + vname(op.id) + ')';
       case 'user.put': return 'moje pojazdy: ' + (op.user.serwis ? 'serwis (wszystkie)' : (op.user.vehicles || []).length + ' poj.');
       case 'user.own': return 'mój pojazd: ' + vname(op.vehicleId);
+      case 'user.del': return 'usunięto osobę: ' + (op.name || '');
     }
     return op.t;
   }
@@ -313,7 +319,7 @@
       case 'task.del': x = one(d.tasks, op.id); return x ? x.vehicleId : '?';
       case 'vehicle.add': return op.vehicle.id;
       case 'vehicle.patch': case 'vehicle.del': case 'mileage': return op.id;
-      case 'user.put': case 'user.own': return '';
+      case 'user.put': case 'user.own': case 'user.del': return '';
     }
     return '?';
   }
@@ -695,6 +701,10 @@
       '<h1 class="ptitle">Kim jesteś?</h1>' +
       '<p class="muted" style="margin:0 0 18px">Każda osoba wybiera swoje pojazdy i widzi tylko je. ' +
       (users.length ? 'Stuknij swoje imię albo dopisz nową osobę.' : 'Wpisz swoje imię, a potem zaznacz swoje pojazdy.') + '</p>';
+    if (!me && S.cfg.userId) {
+      html += '<div class="notice" style="margin:0 0 16px"><p>Osoba ' + (S.cfg.who ? '„' + esc(S.cfg.who) + '” ' : '') +
+        'została usunięta z dziennika. Wybierz siebie z listy albo dopisz się ponownie.</p></div>';
+    }
     if (users.length) {
       html += '<div class="ulist">' + users.map(function (u) {
         var isMe = me && me.id === u.id;
@@ -1428,6 +1438,21 @@
   }
 
   /* ---------- ustawienia */
+  // lista osób z przyciskiem „Usuń” – pokazywana tylko kontu „Kacpo Serwis”
+  function renderPeopleAdmin(me) {
+    var users = data().users.slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'pl'); });
+    return '<div class="card"><h3>Osoby w dzienniku</h3>' +
+      '<p class="small muted" style="margin:4px 0 10px">Usunięcie osoby nie kasuje jej wpisów ani pojazdów – znika tylko z listy „Kim jesteś?”.</p>' +
+      '<div class="ulist urows">' + users.map(function (u) {
+        var isMe = u.id === me.id;
+        return '<div class="upick urow' + (isMe ? ' me' : '') + '">' +
+          '<span class="uav' + (u.serwis ? ' serwis' : '') + '">' + (u.serwis ? icon('wrench') : esc(initial(u.name))) + '</span>' +
+          '<span class="upick-body"><span class="upick-name">' + esc(u.name) + '</span>' +
+          '<span class="upick-sub">' + esc(userSummary(u)) + (isMe ? ' · to Ty' : '') + '</span></span>' +
+          (isMe ? '' : '<button type="button" class="btn btn-sm btn-danger urow-del" data-uid="' + esc(u.id) + '" aria-label="Usuń osobę ' + esc(u.name) + '">' + icon('trash') + 'Usuń</button>') +
+          '</div>';
+      }).join('') + '</div></div>';
+  }
   function openSettings() {
     var n = S.pending.length, me = currentUser();
     var notifState = !('Notification' in window) ? 'unsupported' : Notification.permission;
@@ -1444,6 +1469,7 @@
         (me.serwis ? 'Widzisz i edytujesz wszystkie pojazdy.' : 'Widzisz i edytujesz tylko swoje pojazdy.') + '</p>' +
         '<div class="actions" style="margin:10px 0 12px"><button class="btn btn-sm" id="st-mine">' + icon('check') + 'Moje pojazdy</button>' +
         '<button class="btn btn-sm" id="st-switch">Zmień osobę</button></div></div>' : '') +
+      (isAdmin(me) ? renderPeopleAdmin(me) : '') +
       (!TEST_SEED ? '<form id="st-form" novalidate>' +
         '<label class="field"><span>Nowy klucz dostępu (zostaw puste, żeby nie zmieniać)</span><input id="st-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>' +
         '<label class="field"><span>Repozytorium z danymi</span><input id="st-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo) + '"></label>' +
@@ -1467,6 +1493,17 @@
         var mine = $('#st-mine', w), sw = $('#st-switch', w);
         if (mine) mine.addEventListener('click', function () { closeModal(w); location.hash = '#/profil'; });
         if (sw) sw.addEventListener('click', function () { closeModal(w); location.hash = '#/profil/kto'; });
+        $$('.urow-del', w).forEach(function (b) {
+          b.addEventListener('click', function () {
+            var u = findUser(b.getAttribute('data-uid'));
+            if (!u || !isAdmin(currentUser()) || u.id === S.cfg.userId) return;
+            if (!confirm('Usunąć osobę „' + u.name + '”?\n\nZniknie z listy „Kim jesteś?”. Wpisy i pojazdy zostają w dzienniku. Na jej urządzeniu aplikacja poprosi o ponowny wybór osoby.')) return;
+            commit({ t: 'user.del', id: u.id, name: u.name });
+            var row = b.closest('.urow');
+            if (row && row.parentNode) row.parentNode.removeChild(row);
+            toast('Usunięto osobę: ' + u.name);
+          });
+        });
         var stf = $('#st-form', w);
         if (stf) stf.addEventListener('submit', function (ev) {
           ev.preventDefault();
