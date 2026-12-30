@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.5.0';
+  var APP_VERSION = '1.6.0'; // przy nowej wersji zmień też VERSION w sw.js
   var DEFAULT_REPO = 'gasparakr-ops/petrolheads-dane';
   var DATA_PATH = 'dane.json';
   var POLL_MS = 15000; // jak często sprawdzać zmiany innych osób, gdy aplikacja jest na ekranie
@@ -34,6 +34,7 @@
   var UNITS = { km: 'kilometry (km)', mth: 'motogodziny (mth)', none: 'bez licznika' };
   var PRESET_COLORS = ['#FF0000', '#FFFFFF', '#000000', '#00FF00', '#00FFFF', '#999999', '#666666', '#B7B7B7',
     '#1E5BC6', '#F2C200', '#7A1F2B', '#2E6B3A', '#FF9900', '#8B5A2B'];
+  // ściąga na start – dopóki nikt jej nie zmieni; potem lista jest w danych dziennika (guideItems, guideLinks)
   var GUIDE = [
     ['Olej silnikowy i filtr oleju', '15 000 km'],
     ['Filtr powietrza', '15 000 km'],
@@ -224,6 +225,23 @@
     d.users = d.users || [];
     return d;
   }
+  // Ściąga jest wspólna dla całego dziennika. Identyfikatory listy startowej są stałe, żeby dwie osoby,
+  // które zmienią ją jako pierwsze w tej samej chwili, zmieniały te same pozycje.
+  function guideItems(d) {
+    return Array.isArray(d.guide) ? d.guide : GUIDE.map(function (g, i) { return { id: 'g' + (i + 1), name: g[0], every: g[1] }; });
+  }
+  function guideLinks(d) {
+    return Array.isArray(d.guideLinks) ? d.guideLinks : LINKS.map(function (l, i) { return { id: 'l' + (i + 1), name: l[0], url: l[1] }; });
+  }
+  // adres strony wpisany przez człowieka: dopisujemy https://, a cokolwiek innego niż strona www odrzucamy ('')
+  function webUrl(s) {
+    s = String(s || '').trim();
+    if (!/^https?:\/\//i.test(s)) {
+      if (!s || /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s)) return '';
+      s = 'https://' + s;
+    }
+    try { return /[^.]\.[^.]/.test(new URL(s).hostname) && !/\s/.test(s) ? s : ''; } catch (e) { return ''; }
+  }
   function recompute() {
     var d = normalize(clone(S.base) || emptyData());
     S.pending.forEach(function (op) { applyOp(d, op); });
@@ -274,6 +292,8 @@
         var nd = normalize(clone(op.data));
         d.vehicles = nd.vehicles; d.entries = nd.entries; d.tasks = nd.tasks; d.schema = nd.schema || 1;
         if (op.data && Array.isArray(op.data.users)) d.users = nd.users; // stary plik bez osób – osoby zostają
+        if (Array.isArray(nd.guide)) d.guide = nd.guide; // tak samo ściąga
+        if (Array.isArray(nd.guideLinks)) d.guideLinks = nd.guideLinks;
         break;
       case 'user.put': upsert(d.users, op.user); break;
       case 'user.del': d.users = d.users.filter(function (x) { return x.id !== op.id; }); break;
@@ -289,6 +309,10 @@
         break;
       case 'task.put': upsert(d.tasks, op.task); break;
       case 'task.del': d.tasks = d.tasks.filter(function (x) { return x.id !== op.id; }); break;
+      case 'guide.put': d.guide = guideItems(d); upsert(d.guide, op.item); break;
+      case 'guide.del': d.guide = guideItems(d).filter(function (x) { return x.id !== op.id; }); break;
+      case 'link.put': d.guideLinks = guideLinks(d); upsert(d.guideLinks, op.item); break;
+      case 'link.del': d.guideLinks = guideLinks(d).filter(function (x) { return x.id !== op.id; }); break;
       case 'vehicle.add': upsert(d.vehicles, op.vehicle); break;
       case 'vehicle.patch':
         v = d.vehicles.filter(function (x) { return x.id === op.id; })[0];
@@ -316,6 +340,8 @@
       case 'next.done': return op.done ? 'przypomnienie zrobione' : 'przywrócono przypomnienie';
       case 'task.put': return 'zadanie: ' + summarize(op.task.text, 50) + ' (' + vname(op.task.vehicleId) + ')';
       case 'task.del': return 'usunięto zadanie';
+      case 'guide.put': case 'link.put': return 'ściąga: ' + summarize(op.item.name, 50);
+      case 'guide.del': case 'link.del': return 'usunięto ze ściągi: ' + summarize(op.name, 50);
       case 'vehicle.add': return 'nowy pojazd: ' + op.vehicle.name;
       case 'vehicle.patch': return 'dane pojazdu: ' + vname(op.id);
       case 'vehicle.del': return 'usunięto pojazd';
@@ -338,6 +364,7 @@
       case 'vehicle.add': return op.vehicle.id;
       case 'vehicle.patch': case 'vehicle.del': case 'mileage': return op.id;
       case 'user.put': case 'user.own': case 'user.del': return '';
+      case 'guide.put': case 'guide.del': case 'link.put': case 'link.del': return '';
     }
     return '?';
   }
@@ -1080,13 +1107,23 @@
   }
 
   function renderGuide() {
+    var items = guideItems(data()), links = guideLinks(data());
     return '<div class="pagehead"><a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a><h1>Ściąga</h1></div>' +
-      '<div class="cards"><div class="card"><h3>Wymiany co ile (orientacyjnie)</h3><table class="gtable">' +
-      GUIDE.map(function (g) { return '<tr><td>' + esc(g[0]) + '</td><td>' + esc(g[1]) + '</td></tr>'; }).join('') +
-      '</table></div><div>' +
-      '<div class="card"><h3>Strony z częściami i poradami</h3><ul class="links">' +
-      LINKS.map(function (l) { return '<li><a href="' + esc(l[1]) + '" target="_blank" rel="noopener">' + esc(l[0]) + '</a></li>'; }).join('') +
-      '</ul><p class="hint gap-top">Części najlepiej kupować przez przeglądarkę.</p></div>' +
+      '<div class="cards"><div class="card"><h3>Wymiany co ile (orientacyjnie)</h3>' +
+      '<p class="hint">Stuknij pozycję, żeby ją zmienić. Ściąga jest wspólna dla wszystkich w dzienniku.</p>' +
+      (items.length ? '<ul class="glist">' + items.map(function (g) {
+        return '<li><button type="button" class="gitem" id="gi-' + esc(g.id) + '" data-act="guide-edit" data-id="' + esc(g.id) + '" title="Edytuj">' +
+          '<span class="gname">' + esc(g.name) + '</span><span class="gevery">' + esc(g.every || '—') + '</span>' + icon('edit') + '</button></li>';
+      }).join('') + '</ul>' : '<p class="muted gap-top">Lista jest pusta.</p>') +
+      '<div class="actions gap-top"><button type="button" class="btn btn-sm" data-act="guide-add">' + icon('plus') + 'Dodaj pozycję</button></div></div><div>' +
+      '<div class="card"><h3>Strony z częściami i poradami</h3>' +
+      (links.length ? '<ul class="links">' + links.map(function (l) {
+        var url = webUrl(l.url);
+        return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(l.name) + '</a>' : '<span class="nolink">' + esc(l.name) + '</span>') +
+          '<button type="button" class="editbtn" id="gl-' + esc(l.id) + '" data-act="link-edit" data-id="' + esc(l.id) + '" aria-label="Edytuj stronę ' + esc(l.name) + '">' + icon('edit') + '</button></li>';
+      }).join('') + '</ul>' : '<p class="muted">Lista jest pusta.</p>') +
+      '<div class="actions gap-top"><button type="button" class="btn btn-sm" data-act="link-add">' + icon('plus') + 'Dodaj stronę</button></div>' +
+      '<p class="hint gap-top">Części najlepiej kupować przez przeglądarkę.</p></div>' +
       '<div class="card"><h3>Legenda listy „Do zrobienia”</h3><div class="legend legend-col">' +
       STATUSES.map(function (s) { return '<span><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>'; }).join('') + '</div></div></div></div>';
   }
@@ -1124,7 +1161,7 @@
       } else if (r.name === 'guide') html = renderGuide();
       else html = renderHome();
     }
-    main.innerHTML = html;
+    main.innerHTML = (backend() ? updateNotice() : '') + html;
     setThemeColor(theme);
     if (activeId) {
       var el = document.getElementById(activeId);
@@ -1424,6 +1461,62 @@
     });
   }
 
+  /* ---------- ściąga: pozycja „co ile wymieniać” (guide) albo strona z linkiem (link) */
+  var GUIDE_FORMS = {
+    guide: {
+      field: 'every', titleNew: 'Nowa pozycja', titleEdit: 'Edytuj pozycję',
+      label1: 'Co wymieniać', ph1: 'np. świece zapłonowe', label2: 'Co ile', ph2: 'np. 60 000 km albo co 4 lata',
+      need: 'Wpisz, co trzeba wymieniać.', ask: 'Usunąć tę pozycję ze ściągi? Zniknie u wszystkich.'
+    },
+    link: {
+      field: 'url', titleNew: 'Nowa strona', titleEdit: 'Edytuj stronę',
+      label1: 'Nazwa', ph1: 'np. Autodoc – części', label2: 'Adres strony', ph2: 'np. www.autodoc.pl',
+      need: 'Wpisz nazwę strony.', ask: 'Usunąć tę stronę ze ściągi? Zniknie u wszystkich.'
+    }
+  };
+  function openGuideItem(kind, item) {
+    var f = GUIDE_FORMS[kind], isNew = !item, g = item || {}, isLink = kind === 'link';
+    var html = sheetHead(isNew ? f.titleNew : f.titleEdit, 'Ściąga') +
+      '<form id="g-form" novalidate>' +
+      '<label class="field"><span>' + f.label1 + '</span><input id="g-name" value="' + esc(g.name || '') + '" placeholder="' + f.ph1 + '" data-autofocus></label>' +
+      '<label class="field"><span>' + f.label2 + '</span><input id="g-val" value="' + esc(g[f.field] || '') + '" placeholder="' + f.ph2 + '"' +
+      (isLink ? ' type="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false"' : '') + '></label>' +
+      (g.by ? '<p class="hint">Ostatnio zmienione: ' + esc(g.by) + ', ' + esc(fmtDateTime(g.updatedAt)) + '</p>' : '') +
+      '<div class="sheet-foot"><div id="g-err" class="notice err hidden" role="alert"></div><div class="actions">' +
+      (!isNew ? '<button type="button" class="btn btn-danger" id="g-del">' + icon('trash') + 'Usuń</button>' : '') +
+      '<button type="button" class="btn" data-close>Anuluj</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div></div>' +
+      '</form>';
+    openModal(html, {
+      style: carVars(ACCENT),
+      dismissible: false,
+      onMount: function (w) {
+        var del = $('#g-del', w);
+        if (del) del.addEventListener('click', function () {
+          if (!confirm(f.ask)) return;
+          commit({ t: kind + '.del', id: g.id, name: g.name });
+          closeModal(w);
+          toast('Usunięto ze ściągi');
+        });
+        $('#g-form', w).addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          var name = $('#g-name', w).value.trim(), val = $('#g-val', w).value.trim(), err = $('#g-err', w);
+          var fail = function (msg, id) { err.textContent = msg; err.classList.remove('hidden'); $(id, w).focus(); };
+          if (!name) return fail(f.need, '#g-name');
+          if (isLink) {
+            val = webUrl(val);
+            if (!val) return fail('Wpisz adres strony, np. www.autodoc.pl', '#g-val');
+          }
+          var it = Object.assign({ id: uid() }, clone(g), { name: name, by: who(), updatedAt: nowISO() });
+          it[f.field] = val;
+          commit({ t: kind + '.put', item: it });
+          closeModal(w);
+          toast(isNew ? 'Dodano do ściągi ✓' : 'Zapisano ✓');
+        });
+      }
+    });
+  }
+  function byId(list, el) { return list.filter(function (x) { return x.id === el.getAttribute('data-id'); })[0]; }
+
   /* ---------- pojazd */
   function specsToText(specs) {
     return (specs || []).map(function (s) { return s[0] ? s[0] + ': ' + s[1] : s[1]; }).join('\n');
@@ -1557,6 +1650,9 @@
       '<p class="muted small">Twoje zmiany wysyłają się od razu, a zmiany innych osób pojawiają się same (sprawdzanie co ' + Math.round(POLL_MS / 1000) + ' s, gdy aplikacja jest otwarta, i zawsze po jej włączeniu).</p>' +
       (S.error ? '<p class="small err-text">' + esc(errorText(S.error)) + '</p>' : '') +
       '<div class="actions"><button class="btn btn-sm" id="st-sync">' + icon('sync') + 'Synchronizuj teraz</button></div></div>' +
+      '<div class="card"><h3>Aktualizacja aplikacji</h3><p class="small muted num" id="st-ver" role="status">' +
+      (S.update ? 'Jest nowa wersja ' + esc(S.update) + ' (masz ' + APP_VERSION + ').' : 'Masz wersję ' + APP_VERSION + '. Gdy pojawi się nowa, aplikacja da Ci znać.') + '</p>' +
+      '<div class="actions"><button class="btn btn-sm' + (S.update ? ' btn-car' : '') + '" id="st-update">' + icon('download') + 'Aktualizuj</button></div></div>' +
       (me ? '<div class="card"><h3>Osoba</h3><p>Jesteś: <b>' + esc(me.name) + '</b></p>' +
         '<p class="small muted">' + esc(userSummary(me)) + '. ' +
         (me.serwis ? 'Widzisz i edytujesz wszystkie pojazdy.' : 'Widzisz i edytujesz tylko swoje pojazdy.') + '</p>' +
@@ -1568,10 +1664,10 @@
         '<label class="field"><span>Repozytorium z danymi</span><input id="st-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo) + '"></label>' +
         '<button class="btn btn-block" type="submit">' + icon('check') + 'Zapisz ustawienia</button></form>' : '') +
       '<div class="card"><h3>Powiadomienia</h3><p class="small muted">' +
-      (notifState === 'granted' ? 'Włączone – raz dziennie, przy otwarciu aplikacji, dostaniesz powiadomienie o zbliżających się terminach.' :
+      (notifState === 'granted' ? 'Włączone – raz dziennie, przy otwarciu aplikacji, dostaniesz powiadomienie o zbliżających się terminach. Powiadomimy Cię też o nowej wersji aplikacji.' :
         notifState === 'denied' ? 'Zablokowane w ustawieniach przeglądarki.' :
           notifState === 'unsupported' ? 'Ta przeglądarka nie obsługuje powiadomień. Na iPhonie działają po dodaniu aplikacji do ekranu początkowego.' :
-            'Aplikacja może pokazywać powiadomienie o zbliżających się terminach przy otwarciu.') + '</p>' +
+            'Aplikacja może pokazywać powiadomienie o zbliżających się terminach przy otwarciu i o nowej wersji aplikacji.') + '</p>' +
       '<p class="small muted">Terminy z datą (OC, przegląd, serwis) możesz też dodać do kalendarza w telefonie – przycisk „Do kalendarza” przy terminach pojazdu.</p>' +
       (notifState === 'default' ? '<div class="actions"><button class="btn btn-sm" id="st-notif">Włącz powiadomienia</button></div>' : '') + '</div>' +
       '<div class="card"><h3>Na ekran początkowy</h3><p class="small muted">Android / Windows (Chrome, Edge): menu ⋮ → „Zainstaluj aplikację” lub „Dodaj do ekranu głównego”.<br>iPhone (Safari): przycisk Udostępnij → „Do ekranu początkowego”.<br>Windows 7: użyj Chrome 109 lub Firefox 115 ESR.</p></div>' +
@@ -1583,6 +1679,19 @@
       style: carVars(ACCENT),
       onMount: function (w) {
         $('#st-sync', w).addEventListener('click', function () { closeModal(w); sync().then(function () { toast(S.status === 'ok' ? 'Zsynchronizowano ✓' : errorText(S.error)); }); });
+        var up = $('#st-update', w), ver = $('#st-ver', w);
+        up.addEventListener('click', function () {
+          up.disabled = true;
+          ver.textContent = 'Sprawdzam…';
+          checkUpdate().then(function (v) {
+            up.disabled = false;
+            ver.textContent = v ? 'Pobieram wersję ' + v + '…' : 'Masz najnowszą wersję (' + APP_VERSION + ') ✓';
+            if (v) applyUpdate(up);
+          }, function () {
+            up.disabled = false;
+            ver.textContent = 'Nie udało się sprawdzić. Potrzebny jest internet, spróbuj za chwilę.';
+          });
+        });
         var mine = $('#st-mine', w), sw = $('#st-switch', w);
         if (mine) mine.addEventListener('click', function () { closeModal(w); location.hash = '#/profil'; });
         if (sw) sw.addEventListener('click', function () { closeModal(w); location.hash = '#/profil/kto'; });
@@ -1670,6 +1779,71 @@
     inp.click();
   }
 
+  /* ---------- nowa wersja aplikacji */
+  // Numer najnowszej wersji jest w sw.js (mały plik). Aplikacja otwarta od nowa sama pobiera najnowsze pliki –
+  // sprawdzanie jest dla tej, która długo działa w tle (np. zainstalowana na telefonie).
+  var UPDATE_MS = 10 * 60000, lastCheck = 0, updating = false;
+  function newerThan(a, b) {
+    a = a.split('.'); b = b.split('.');
+    for (var i = 0; i < 3; i++) {
+      var x = Number(a[i]) || 0, y = Number(b[i]) || 0;
+      if (x !== y) return x > y;
+    }
+    return false;
+  }
+  // Promise z numerem nowszej wersji albo '' (mamy najnowszą)
+  function checkUpdate() {
+    lastCheck = Date.now();
+    return fetch('sw.js', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.text();
+    }).then(function (txt) {
+      var m = /VERSION = '([\d.]+)'/.exec(txt);
+      if (!m) throw new Error('brak numeru wersji');
+      S.update = newerThan(m[1], APP_VERSION) ? m[1] : '';
+      return S.update;
+    });
+  }
+  // w tle: przy otwarciu, po powrocie do aplikacji i co UPDATE_MS, gdy jest na ekranie
+  function quietCheck() {
+    if (!backend() || updating || S.update || navigator.onLine === false || Date.now() - lastCheck < UPDATE_MS) return;
+    checkUpdate().then(function (v) {
+      if (!v) return;
+      render();
+      toast('Jest nowa wersja aplikacji (' + v + ')', 5000);
+      if (store.get('updNotified', '') === v) return; // powiadomienie systemowe raz na wersję
+      store.set('updNotified', v);
+      notify('Petrolheads: nowa wersja ' + v, 'Otwórz aplikację i stuknij „Aktualizuj”.', 'ph-update');
+    }, function () { /* spróbujemy później */ });
+  }
+  function updateNotice() {
+    if (!S.update || S.updateHide === S.update) return '';
+    return '<div class="notice" style="' + carVars(ACCENT) + '"><h3>Jest nowa wersja aplikacji</h3>' +
+      '<p class="muted small num">Nowa: ' + esc(S.update) + ', masz: ' + APP_VERSION + '. Wpisy i ustawienia zostaną bez zmian.</p>' +
+      '<div class="actions"><button class="btn btn-car btn-sm" data-act="update">' + icon('download') + 'Aktualizuj</button>' +
+      '<button class="btn btn-sm btn-ghost" data-act="update-hide">Później</button></div></div>';
+  }
+  // pobiera pliki prosto z serwera, odświeża service workera i otwiera aplikację od nowa;
+  // niewysłane zmiany są w pamięci urządzenia, więc nie przepadają
+  function applyUpdate(btn) {
+    if (updating) return;
+    updating = true;
+    var label = btn && btn.innerHTML, sw = navigator.serviceWorker;
+    if (btn) { btn.disabled = true; btn.textContent = 'Aktualizuję…'; }
+    Promise.all(['./', 'index.html', 'styles.css', 'logos.js', 'app.js'].map(function (u) {
+      return fetch(u, { cache: 'reload' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
+    })).then(function () {
+      if (!sw || !sw.getRegistration) return;
+      return Promise.race([sleep(8000), sw.getRegistration().then(function (reg) { return reg && reg.update(); }).catch(function () { /* */ })]);
+    }).then(function () { location.reload(); }, function () {
+      updating = false;
+      if (btn) { btn.disabled = false; btn.innerHTML = label; }
+      var ver = $('#st-ver');
+      if (ver) ver.textContent = 'Masz wersję ' + APP_VERSION + '. Nowa (' + S.update + ') jeszcze się nie pobrała.';
+      toast('Nie udało się zaktualizować. Sprawdź internet i spróbuj ponownie.', 5000);
+    });
+  }
+
   /* ---------- kalendarz (.ics) */
   function icsEscape(s) { return String(s || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[,;]/g, function (c) { return '\\' + c; }); }
   function makeIcs(r) {
@@ -1726,6 +1900,10 @@
       var t = data().tasks.filter(function (x) { return x.id === el.getAttribute('data-id'); })[0];
       if (t) openTask(findVehicle(t.vehicleId), t);
     },
+    'guide-add': function () { openGuideItem('guide', null); },
+    'guide-edit': function (el) { var g = byId(guideItems(data()), el); if (g) openGuideItem('guide', g); },
+    'link-add': function () { openGuideItem('link', null); },
+    'link-edit': function (el) { var l = byId(guideLinks(data()), el); if (l) openGuideItem('link', l); },
     'vehicle-add': function () { openVehicle(null); },
     'vehicle-edit': function (el) { var v = findVehicle(el.getAttribute('data-id')); if (v) openVehicle(v); },
     'rem-done': function (el) {
@@ -1748,6 +1926,8 @@
     },
     'pf-save': function () { saveProfile(); },
     'import': function () { importData(); },
+    update: function (el) { applyUpdate(el); },
+    'update-hide': function () { S.updateHide = S.update; render(); },
     'toggle-due': function () { S.showAllDue = !S.showAllDue; render(); },
     'install-hide': function () { store.set('installHidden', true); render(); },
     install: function () {
@@ -1833,11 +2013,11 @@
   // Autosynchronizacja: od razu po każdej zmianie (scheduleSync), po powrocie do aplikacji,
   // po odzyskaniu internetu i co POLL_MS, dopóki aplikacja jest na ekranie.
   window.addEventListener('online', function () { sync(); });
-  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') sync({ quiet: true }); });
-  window.addEventListener('focus', function () { sync({ quiet: true }); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { sync({ quiet: true }); quietCheck(); } });
+  window.addEventListener('focus', function () { sync({ quiet: true }); quietCheck(); });
   window.addEventListener('pageshow', function (e) { if (e.persisted) sync({ quiet: true }); });
   setInterval(function () {
-    if (document.visibilityState === 'visible') sync({ quiet: true });
+    if (document.visibilityState === 'visible') { sync({ quiet: true }); quietCheck(); }
     else if (S.pending.length && Date.now() - lastPull > 60000) sync({ quiet: true });
   }, POLL_MS);
   // druga karta / okno na tym samym urządzeniu zmieniła dane – wczytaj je, żeby nie nadpisać jej zmian
@@ -1871,4 +2051,14 @@
   recompute();
   onRoute();
   if (backend()) sync();
+  var prevVer = store.get('ver', null);
+  if (prevVer !== APP_VERSION) store.set('ver', APP_VERSION);
+  if (prevVer && backend() && newerThan(APP_VERSION, prevVer)) {
+    toast('Zaktualizowano aplikację do wersji ' + APP_VERSION + ' ✓', 4000);
+    // powiadomienie „nowa wersja” jest już nieaktualne
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+      navigator.serviceWorker.getRegistration().then(function (reg) { return reg && reg.getNotifications ? reg.getNotifications({ tag: 'ph-update' }) : []; })
+        .then(function (list) { list.forEach(function (n) { n.close(); }); }).catch(function () { /* */ });
+    }
+  }
 })();

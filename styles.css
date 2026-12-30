@@ -429,12 +429,29 @@ details.donebox { margin-top: var(--s3); }
 .kv > div:nth-last-child(-n+2) { border-bottom: 0; padding-bottom: 0; }
 .kv .k { color: var(--muted); font-size: 1rem; line-height: 1.5; letter-spacing: .02em; padding-right: var(--s3); overflow-wrap: break-word; }
 .pre { white-space: pre-wrap; overflow-wrap: break-word; }
-.gtable { width: 100%; border-collapse: collapse; }
-.gtable td { padding: 11px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; overflow-wrap: anywhere; }
-.gtable tr:last-child td { border-bottom: 0; padding-bottom: 0; }
-.gtable td:last-child { text-align: right; color: var(--muted); padding-left: var(--s3); }
-.links { list-style: none; margin: 0; padding: 0; }
-.links a { display: flex; align-items: center; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); text-underline-offset: 3px; }
+.glist, .links { list-style: none; margin: 0; padding: 0; }
+.glist { margin-top: var(--s2); }
+.glist li, .links li { border-bottom: 1px solid var(--line); }
+.gitem {
+  display: flex; align-items: center; width: calc(100% + 16px); min-height: 48px; margin: 0 -8px; padding: 10px 8px;
+  background: none; border: 0; border-radius: var(--r-sm); text-align: left;
+}
+.gitem:hover { background: var(--surface-2); }
+.gname, .gevery { min-width: 0; overflow-wrap: break-word; overflow-wrap: anywhere; }
+.gname { flex: 1 1 55%; }
+.gevery { flex: 0 1 auto; max-width: 48%; margin-left: var(--s3); text-align: right; color: var(--muted); }
+.gitem svg, .editbtn svg { width: 18px; height: 18px; flex: none; color: var(--faint); }
+.gitem svg { margin-left: var(--s3); }
+.gitem:hover svg, .editbtn:hover svg { color: var(--text); }
+@media (max-width: 339px) { /* bardzo wąski telefon: „co ile” pod nazwą */
+  .gitem { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .gevery { grid-column: 1; grid-row: 2; max-width: none; margin-left: 0; text-align: left; }
+  .gitem svg { grid-column: 2; grid-row: 1 / span 2; }
+}
+.links li { display: flex; align-items: center; }
+.links a, .nolink { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; min-height: 48px; padding: 6px 0; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.editbtn { flex: none; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 -13px 0 var(--s2); background: none; border: 0; border-radius: 50%; }
+.editbtn:hover { background: var(--surface-2); }
 .pagehead { display: flex; align-items: center; gap: var(--s2); min-height: 48px; margin-bottom: var(--s4); }
 .pagehead h1 { min-width: 0; }
 .plain-back {
