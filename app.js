@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.4.0';
+  var APP_VERSION = '1.5.0';
   var DEFAULT_REPO = 'gasparakr-ops/petrolheads-dane';
   var DATA_PATH = 'dane.json';
   var POLL_MS = 15000; // jak często sprawdzać zmiany innych osób, gdy aplikacja jest na ekranie
@@ -17,6 +17,8 @@
   var NS = TEST_SEED ? 'ph.test.' + (TEST_DEV ? TEST_DEV + '.' : '') : 'ph.';
   var BG = '#0f1012';
   var SURFACE = '#18191c';
+  var SURFACE_2 = '#212226';
+  var ACCENT = '#DC2626'; // kolor aplikacji tam, gdzie nie ma koloru auta
   var DATE_WARN_DAYS = 30;
 
   var STATUSES = [
@@ -63,7 +65,10 @@
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
     sync: '<path d="M21 12a9 9 0 0 1-15.5 6.3L3 16M3 12A9 9 0 0 1 18.5 5.7L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
-    trash: '<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/>'
+    trash: '<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/>',
+    shield: '<path d="M12 2.5l8 3v6c0 5-3.4 8.6-8 10-4.6-1.4-8-5-8-10v-6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+    clip: '<rect x="4.5" y="4" width="15" height="17.5" rx="2.5"/><path d="M9 4V2.5h6V4M8.5 13l2.5 2.5 4.5-5"/>',
+    cart: '<path d="M2 3h3l2.6 12h11L21 7H6"/><circle cx="9" cy="19.5" r="1.4"/><circle cx="17" cy="19.5" r="1.4"/>'
   };
   function icon(n) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[n] + '</svg>';
@@ -156,14 +161,27 @@
   }
   function contrast(a, b) { var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
   function inkFor(c) { return contrast(c, '#FFFFFF') >= 3.5 ? '#FFFFFF' : '#0B0B0C'; }
+  // kolor auta użyty do tekstu: rozjaśniany tylko tyle, żeby dał się wygodnie przeczytać (kontrast 4,5:1)
+  function textFor(c) {
+    if (lum(c) < 0.03) return '#D9D9DC';
+    var rgb = hexToRgb(c), out = c;
+    for (var t = 0.04; contrast(out, SURFACE_2) < 4.5 && t <= 1; t += 0.04) {
+      out = '#' + rgb.map(function (v) { return ('0' + Math.round(v + (255 - v) * t).toString(16)).slice(-2); }).join('').toUpperCase();
+    }
+    return out;
+  }
   function carVars(c) {
     c = normHex(c);
     var rgb = hexToRgb(c);
-    var text = contrast(c, BG) >= 3 ? c : '#D9D9DC';
     var ring = contrast(c, SURFACE) < 1.6 ? 'rgba(255,255,255,.42)' : 'transparent';
     var soft = lum(c) < 0.03 ? 'rgba(255,255,255,.08)' : 'rgba(' + rgb.join(',') + ',.22)';
-    return '--c:' + c + ';--c-ink:' + inkFor(c) + ';--c-text:' + text + ';--c-ring:' + ring + ';--c-soft:' + soft;
+    return '--c:' + c + ';--c-ink:' + inkFor(c) + ';--c-text:' + textFor(c) + ';--c-ring:' + ring + ';--c-soft:' + soft;
   }
+
+  /* ------------------------------------------------------------------ rozmiar ekranu */
+  function mq(q) { return !!(window.matchMedia && window.matchMedia(q).matches); }
+  function isPhone() { return !mq('(min-width: 600px)'); }
+  function isWide() { return mq('(min-width: 1024px)'); } // dwie kolumny
 
   /* ------------------------------------------------------------------ pamięć lokalna */
   var store = {
@@ -614,20 +632,30 @@
       return p.text;
     }).join(' · ');
   }
+  var KIND_ICON = { service: 'wrench', insurance: 'shield', inspection: 'clip', task: 'cart' };
+  // najpierw to, co pilne („zostało 500 km”, „termin minął…”), potem dokładny przebieg / data
+  function partsHtml(r) {
+    return r.parts.slice().sort(function (a, b) { return RANK[b.level] - RANK[a.level]; }).map(function (p) {
+      var due = p.due ? ((p.type === 'date' ? 'do ' : 'przy ') + p.due).replace(/ /g, '\u00a0') : ''; // twarde spacje: data nie odrywa się od „do”
+      return '<div class="rem-part num">' + (p.text ? '<span class="rem-when lt-' + p.level + '">' + esc(p.text) + '</span>' : '') +
+        (due ? (p.text ? ' <span class="rem-due">· ' : '<span class="rem-due">') + esc(due) + '</span>' : '') + '</div>';
+    }).join('');
+  }
   function remRow(r, opts) {
     opts = opts || {};
     var tag = opts.link ? 'a href="#/v/' + encodeURIComponent(r.v.id) + (r.kind === 'task' ? '/zadania' : '/przypomnienia') + '"' : 'div';
     var endTag = opts.link ? 'a' : 'div';
     var chip = '<span class="rem-level lv-' + r.level + '">' + levelLabel(r.level) + '</span>';
     return '<' + tag + ' class="rem ' + r.level + '" style="' + carVars(r.v.color) + '">' +
-      '<span class="rem-car" aria-hidden="true"></span>' +
+      '<span class="rem-ico">' + icon(KIND_ICON[r.kind] || 'alert') + '</span>' +
       '<div class="rem-body">' +
       (opts.showCar
         ? '<div class="rem-top"><span class="rem-carname">' + esc(r.v.name) + '</span>' + chip + '</div><div class="rem-title">' + esc(r.title) + '</div>'
         : '<div class="rem-top"><span class="rem-title">' + esc(r.title) + '</span>' + chip + '</div>') +
-      '<div class="rem-sub num">' + esc(partsText(r)) + (r.note ? ' · ' + esc(r.note) : '') + '</div>' +
-      (opts.actions ? opts.actions(r) : '') +
+      partsHtml(r) +
+      (opts.note && r.note ? '<div class="rem-note">' + esc(r.note) + '</div>' : '') +
       '</div>' +
+      (opts.actions ? opts.actions(r) : '') +
       '</' + endTag + '>';
   }
 
@@ -652,8 +680,8 @@
   function syncPill() {
     var st = S.status, n = S.pending.length, txt;
     if (TEST_SEED) txt = 'tryb testowy';
-    else if (st === 'syncing') txt = 'Zapisywanie…';
-    else if (st === 'offline') txt = n ? 'Offline – ' + n + ' do wysłania' : 'Offline';
+    else if (st === 'syncing') txt = 'Zapisuję…';
+    else if (st === 'offline') txt = n ? 'Offline · ' + n : 'Offline';
     else if (st === 'error') txt = 'Błąd zapisu';
     else if (n) txt = n + ' do wysłania';
     else if (S.lastSync) txt = 'Zapisano';
@@ -662,20 +690,20 @@
     return '<button id="sync-pill" class="sync ' + cls + '" data-act="settings" title="Synchronizacja i ustawienia"><span class="dot"></span>' + esc(txt) + '</button>';
   }
 
-  var BRAND_HEAD = '<div class="brand" style="margin-bottom:20px">' + BRAND + '<div><div class="brand-name">Petrolheads</div><div class="brand-sub">rodzinny dziennik napraw</div></div></div>';
+  var BRAND_HEAD = '<div class="brand brand-solo">' + BRAND + '<div><div class="brand-name">Petrolheads</div><div class="brand-sub">rodzinny dziennik napraw</div></div></div>';
   function renderSetup() {
     return '<div class="setup">' + BRAND_HEAD +
       installBanner() +
       '<h1 class="ptitle">Połącz to urządzenie</h1>' +
-      '<p class="muted" style="margin:0 0 20px">Dziennik jest wspólny dla całej rodziny i synchronizuje się przez internet. Wystarczy raz wpisać klucz dostępu na każdym telefonie i komputerze.</p>' +
-      '<form id="setup-form" style="' + carVars('#e8382d') + '">' +
+      '<p class="lead">Dziennik jest wspólny dla całej rodziny i synchronizuje się przez internet. Wystarczy raz wpisać klucz dostępu na każdym telefonie i komputerze.</p>' +
+      '<form id="setup-form" style="' + carVars(ACCENT) + '">' +
       '<label class="field"><span>Klucz dostępu</span><input id="s-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" required></label>' +
-      '<details style="margin:-4px 0 14px"><summary class="muted small" style="cursor:pointer;padding:6px 0">Zaawansowane</summary>' +
-      '<label class="field" style="margin-top:8px"><span>Repozytorium z danymi</span><input id="s-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo || DEFAULT_REPO) + '"></label></details>' +
-      '<div id="s-err" class="notice err hidden"></div>' +
+      '<details><summary>Zaawansowane</summary>' +
+      '<label class="field"><span>Repozytorium z danymi</span><input id="s-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo || DEFAULT_REPO) + '"></label></details>' +
+      '<div id="s-err" class="notice err hidden" role="alert"></div>' +
       '<button class="btn btn-car btn-lg btn-block" type="submit">Połącz</button>' +
       '</form>' +
-      '<p class="hint" style="margin-top:16px">Klucz dostępu dostaniesz od osoby, która założyła dziennik. Daje on dostęp tylko do danych dziennika.</p>' +
+      '<p class="hint gap-top">Klucz dostępu dostaniesz od osoby, która założyła dziennik. Daje on dostęp tylko do danych dziennika.</p>' +
       '</div>';
   }
 
@@ -683,7 +711,7 @@
   // S.pf – stan ekranu wyboru: { step: 'who' | 'cars', name, draft: {id, name, vehicles, serwis, isNew}, from }
   function renderLoading() {
     return '<div class="setup">' + BRAND_HEAD +
-      (S.status === 'error' || S.status === 'offline' ? '<div class="notice err"><p>' + esc(errorText(S.error)) + '</p></div>' : '<p class="muted">Wczytywanie danych…</p>') +
+      (S.status === 'error' || S.status === 'offline' ? '<div class="notice err"><p>' + esc(errorText(S.error)) + '</p></div>' : '<p class="lead">Wczytywanie danych…</p>') +
       syncPill() + '</div>';
   }
   function renderProfile(r) {
@@ -699,10 +727,10 @@
     var users = data().users.slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'pl'); });
     var html = '<div class="setup">' + BRAND_HEAD +
       '<h1 class="ptitle">Kim jesteś?</h1>' +
-      '<p class="muted" style="margin:0 0 18px">Każda osoba wybiera swoje pojazdy i widzi tylko je. ' +
+      '<p class="lead">Każda osoba wybiera swoje pojazdy i widzi tylko je. ' +
       (users.length ? 'Stuknij swoje imię albo dopisz nową osobę.' : 'Wpisz swoje imię, a potem zaznacz swoje pojazdy.') + '</p>';
     if (!me && S.cfg.userId) {
-      html += '<div class="notice" style="margin:0 0 16px"><p>Osoba ' + (S.cfg.who ? '„' + esc(S.cfg.who) + '” ' : '') +
+      html += '<div class="notice"><p>Osoba ' + (S.cfg.who ? '„' + esc(S.cfg.who) + '” ' : '') +
         'została usunięta z dziennika. Wybierz siebie z listy albo dopisz się ponownie.</p></div>';
     }
     if (users.length) {
@@ -714,12 +742,12 @@
           '<span class="upick-sub">' + esc(userSummary(u)) + (isMe ? ' · to Ty' : '') + '</span></span></button>';
       }).join('') + '</div>';
     }
-    html += '<form id="pf-who-form" novalidate style="' + carVars('#e8382d') + '">' +
+    html += '<form id="pf-who-form" novalidate style="' + carVars(ACCENT) + '">' +
       '<label class="field"><span>' + (users.length ? 'Nowa osoba – imię' : 'Twoje imię') + '</span><div class="inline">' +
       '<input id="pf-name" autocomplete="given-name" placeholder="np. Mama" value="' + esc(S.pf.name || '') + '">' +
-      '<button class="btn btn-car" type="submit">Dalej</button></div></label>' +
-      '<div id="pf-err" class="hint" style="color:#ff8a8a"></div></form>';
-    if (me) html += '<a class="btn btn-ghost btn-block" href="#/" style="margin-top:8px">Anuluj</a>';
+      '<button class="btn btn-car" type="submit">Dalej</button></div>' +
+      '<div id="pf-err" class="hint err-text" role="alert"></div></label></form>';
+    if (me) html += '<a class="btn btn-ghost btn-block" href="#/">Anuluj</a>';
     return html + '</div>';
   }
   function renderProfileCars(me) {
@@ -733,7 +761,7 @@
       : '<a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a>';
     var html = '<div class="setup setup-wide">' +
       '<div class="pagehead">' + backBtn + '<h1>' + (me && me.id === dr.id ? 'Moje pojazdy' : 'Twoje pojazdy') + '</h1></div>' +
-      '<p class="muted" style="margin:0 0 16px"><b class="pf-who">' + esc(dr.name) + '</b> – zaznacz pojazdy, które są Twoje. ' +
+      '<p class="lead"><b class="pf-who">' + esc(dr.name) + '</b> – zaznacz pojazdy, które są Twoje. ' +
       'Tylko one będą się u Ciebie pokazywać (lista, przypomnienia, powiadomienia) i tylko je będziesz edytować.</p>';
     if (vs.length) {
       html += '<div class="vpicks' + (dr.serwis ? ' off' : '') + '">' + vs.map(function (v) {
@@ -745,16 +773,16 @@
           brandLogo(v, 'vpick-logo') + '</span></label>';
       }).join('') + '</div>';
     } else {
-      html += '<div class="allgood" style="margin-bottom:16px">W dzienniku nie ma jeszcze pojazdów. Dodasz je potem przyciskiem „Dodaj pojazd” – nowy pojazd od razu będzie Twój.</div>';
+      html += '<div class="allgood gap-top">W dzienniku nie ma jeszcze pojazdów. Dodasz je potem przyciskiem „Dodaj pojazd” – nowy pojazd od razu będzie Twój.</div>';
     }
-    html += '<label class="vpick vpick-serwis" style="' + carVars('#e8382d') + '"><input type="checkbox" id="pf-serwis"' + (dr.serwis ? ' checked' : '') + '>' +
+    html += '<label class="vpick vpick-serwis" style="' + carVars(ACCENT) + '"><input type="checkbox" id="pf-serwis"' + (dr.serwis ? ' checked' : '') + '>' +
       '<span class="vpick-box"><span class="vpick-paint"></span><span class="vpick-check">' + icon('check') + '</span>' +
       '<span class="vpick-body"><span class="vpick-name">Serwis – dostęp do wszystkiego</span>' +
       '<span class="vpick-sub">Widzi i może edytować wszystkie pojazdy, także dodane później.</span></span>' +
       '<span class="vpick-icon">' + icon('wrench') + '</span></span></label>' +
-      '<label class="field" style="margin-top:18px;' + carVars('#e8382d') + '"><span>Imię (widoczne przy wpisach)</span><input id="pf-dname" value="' + esc(dr.name) + '"></label>' +
-      '<div id="pf-err" class="notice err hidden"></div>' +
-      '<button type="button" class="btn btn-car btn-lg btn-block" data-act="pf-save" style="' + carVars('#e8382d') + '">' + icon('check') + 'Zapisz</button>';
+      '<label class="field" style="' + carVars(ACCENT) + '"><span>Imię (widoczne przy wpisach)</span><input id="pf-dname" value="' + esc(dr.name) + '"></label>' +
+      '<div class="savebar"><div id="pf-err" class="notice err hidden" role="alert"></div>' +
+      '<button type="button" class="btn btn-car btn-lg btn-block" data-act="pf-save" style="' + carVars(ACCENT) + '">' + icon('check') + 'Zapisz</button></div>';
     return html + '</div>';
   }
   function saveProfile() {
@@ -804,76 +832,80 @@
     if (isStandalone() || store.get('installHidden', false)) return '';
     var p = platform(), body;
     if (p === 'ios') {
-      body = '<p><b>Zainstaluj na iPhonie</b></p><p class="muted small">W Safari stuknij <b>Udostępnij</b> (kwadrat ze strzałką w górę) → <b>Do ekranu początkowego</b> → <b>Dodaj</b>. ' +
+      body = '<h3>Zainstaluj na iPhonie</h3><p class="muted small">W Safari stuknij <b>Udostępnij</b> (kwadrat ze strzałką w górę) → <b>Do ekranu początkowego</b> → <b>Dodaj</b>. ' +
         'Ikona pojawi się obok innych aplikacji, a dziennik będzie się otwierał na pełnym ekranie.</p>';
     } else if (p === 'android') {
-      body = '<p><b>Zainstaluj na telefonie</b></p><p class="muted small">' + (installEvt ? 'Stuknij przycisk poniżej.' :
+      body = '<h3>Zainstaluj na telefonie</h3><p class="muted small">' + (installEvt ? 'Stuknij przycisk poniżej.' :
         'W Chrome stuknij menu <b>⋮</b> → <b>Zainstaluj aplikację</b> (albo „Dodaj do ekranu głównego”).') +
         ' Aplikacja pojawi się na liście aplikacji jak każda inna.</p>';
     } else {
       if (!installEvt) return '';
-      body = '<p><b>Zainstaluj na komputerze</b></p><p class="muted small">Dziennik otworzy się w osobnym oknie, z ikoną na pulpicie.</p>';
+      body = '<h3>Zainstaluj na komputerze</h3><p class="muted small">Dziennik otworzy się w osobnym oknie, z ikoną na pulpicie.</p>';
     }
-    return '<div class="notice install" style="' + carVars('#e8382d') + '">' + body +
-      '<div class="actions" style="margin-top:10px">' +
+    return '<div class="notice install" style="' + carVars(ACCENT) + '">' + body +
+      '<div class="actions">' +
       (installEvt ? '<button class="btn btn-car btn-sm" data-act="install">' + icon('download') + 'Zainstaluj aplikację</button>' : '') +
       '<button class="btn btn-sm btn-ghost" data-act="install-hide">Nie teraz</button></div></div>';
   }
 
   function renderHome() {
     var d = data(), vs = vehicles(), due = allDue(), me = currentUser(), html = '';
-    html += '<header class="topbar"><div class="brand">' + BRAND + '<div><div class="brand-name">Petrolheads</div><div class="brand-sub">' +
+    html += '<header class="topbar"><div class="brand">' + BRAND + '<div><h1 class="brand-name">Petrolheads</h1><div class="brand-sub">' +
       esc(me ? me.name + (me.serwis ? ' · serwis' : '') : 'dziennik napraw') + '</div></div></div>' + syncPill() + '</header>';
     html += installBanner();
     if (S.status === 'error' && S.error) html += '<div class="notice err"><p>' + esc(errorText(S.error)) + '</p></div>';
     if (!vs.length && d.vehicles.length) {
-      html += '<div class="notice" style="' + carVars('#e8382d') + '"><p><b>Nie masz jeszcze wybranych pojazdów.</b></p>' +
+      html += '<div class="notice" style="' + carVars(ACCENT) + '"><h3>Nie masz jeszcze wybranych pojazdów</h3>' +
         '<p class="muted">Zaznacz, które pojazdy są Twoje – tylko one będą się tu pokazywać.</p>' +
         '<div class="actions"><a class="btn btn-car" href="#/profil">' + icon('check') + 'Wybierz moje pojazdy</a></div></div>';
     }
     if (S.missing && !d.vehicles.length) {
-      html += '<div class="notice"><p><b>Repozytorium jest puste.</b></p><p class="muted">Wczytaj plik z danymi (dane.json), żeby rozpocząć – albo dodaj pierwszy pojazd.</p>' +
-        '<div class="actions"><button class="btn btn-car" data-act="import" style="' + carVars('#e8382d') + '">' + icon('download') + 'Wczytaj dane z pliku</button></div></div>';
+      html += '<div class="notice"><h3>Repozytorium jest puste</h3><p class="muted">Wczytaj plik z danymi (dane.json), żeby rozpocząć – albo dodaj pierwszy pojazd.</p>' +
+        '<div class="actions"><button class="btn btn-car" data-act="import" style="' + carVars(ACCENT) + '">' + icon('download') + 'Wczytaj dane z pliku</button></div></div>';
     }
-    html += '<section class="section"><div class="section-head"><h2>Przypomnienia</h2>' +
-      (due.length ? '<span class="small muted">' + due.length + '</span>' : '') + '</div>';
-    if (due.length) {
-      var LIMIT = 5, shown = S.showAllDue ? due : due.slice(0, LIMIT);
-      html += '<div class="rlist">' + shown.map(function (r) { return remRow(r, { link: true, showCar: true }); }).join('') + '</div>';
-      if (due.length > LIMIT) {
-        html += '<button class="btn btn-ghost btn-block" data-act="toggle-due" style="margin-top:6px">' +
-          (S.showAllDue ? 'Pokaż mniej' : 'Pokaż wszystkie (' + due.length + ')') + '</button>';
-      }
-    } else if (vs.length) {
-      html += '<div class="allgood">Wszystko w porządku – żaden serwis, OC ani przegląd nie zbliża się w ciągu ' + DATE_WARN_DAYS + ' dni.</div>';
+    // na komputerze pojazdy są po lewej, a przypomnienia obok; na telefonie przypomnienia są pierwsze
+    var dueHtml = vs.length ? homeDue(due) : '', carsHtml = homeCars(d, vs, me);
+    html += '<div class="home-grid' + (dueHtml ? '' : ' no-cars') + '">' + (isWide() ? carsHtml + dueHtml : dueHtml + carsHtml) + '</div>';
+    return html;
+  }
+  function homeDue(due) {
+    var html = '<section class="section home-due"><div class="section-head"><h2>Przypomnienia</h2>' +
+      (due.length ? '<span class="cnt">' + due.length + '</span>' : '') + '</div>';
+    if (!due.length) {
+      return html + '<div class="allgood">' + icon('check') + '<span>Wszystko w porządku – żaden serwis, OC ani przegląd nie zbliża się w ciągu ' + DATE_WARN_DAYS + ' dni.</span></div></section>';
     }
-    html += '</section>';
-    html += '<section class="section"><div class="section-head"><h2>' + (me && me.serwis ? 'Wszystkie pojazdy' : 'Moje pojazdy') + '</h2>' +
-      '<span class="small muted">' + vs.length + ' · <a class="linkbtn" href="#/profil">zmień</a></span></div><div class="vgrid">';
+    var limit = isPhone() ? 3 : isWide() ? 5 : 4, shown = S.showAllDue ? due : due.slice(0, limit);
+    html += '<div class="rlist">' + shown.map(function (r) { return remRow(r, { link: true, showCar: true }); }).join('') + '</div>';
+    if (due.length > limit) {
+      html += '<button class="btn btn-ghost btn-block more" data-act="toggle-due" aria-expanded="' + !!S.showAllDue + '">' +
+        (S.showAllDue ? 'Pokaż mniej' : 'Pokaż wszystkie (' + due.length + ')') + '</button>';
+    }
+    return html + '</section>';
+  }
+  function homeCars(d, vs, me) {
+    var html = '<div class="home-cars"><section class="section"><div class="section-head"><h2>' + (me && me.serwis ? 'Wszystkie pojazdy' : 'Moje pojazdy') + '</h2>' +
+      '<span class="head-side"><span class="cnt">' + vs.length + '</span><a class="linkbtn" href="#/profil" aria-label="Zmień listę moich pojazdów">Zmień</a></span></div><div class="vgrid">';
     vs.forEach(function (v) {
       var rems = remindersFor(v).filter(function (r) { return r.level !== 'ok'; });
       var worst = rems.reduce(function (a, r) { return worse(a, r.level); }, 'ok');
       var entries = d.entries.filter(function (e) { return e.vehicleId === v.id; });
       var lastE = sortEntries(entries)[0];
-      var meta = [];
-      if (v.unit !== 'none' && v.mileage && v.mileage.value != null) meta.push(fmtNum(v.mileage.value) + ' ' + unitOf(v));
-      meta.push(entries.length + ' ' + plural(entries.length, 'wpis', 'wpisy', 'wpisów'));
       var logo = brandLogo(v, 'vcard-logo');
       html += '<a class="vcard' + (logo ? ' has-logo' : '') + '" href="#/v/' + encodeURIComponent(v.id) + '" style="' + carVars(v.color) + '">' +
-        '<div class="vcard-paint"></div>' + logo +
-        '<div class="vcard-name">' + esc(v.name) + '</div>' +
-        '<div class="vcard-meta num">' + esc(meta.join(' · ')) + '</div>' +
-        (lastE ? '<div class="vcard-meta small">ostatni wpis: ' + esc(fmtDate(lastE.date || lastE.approxDate)) + '</div>' : '') +
-        (rems.length ? '<span class="vcard-badge ' + worst + '" title="Przypomnienia">' + rems.length + '</span>' : '') +
+        '<div class="vcard-paint"></div><div class="vcard-body">' +
+        '<div class="vcard-name">' + esc(v.name) + '</div><div class="vcard-info">' +
+        (v.unit !== 'none' && v.mileage && v.mileage.value != null ? '<div class="vcard-km num">' + fmtNum(v.mileage.value) + ' ' + unitOf(v) + '</div>' : '') +
+        '<div class="vcard-meta num">' + entries.length + ' ' + plural(entries.length, 'wpis', 'wpisy', 'wpisów') + '</div>' +
+        (lastE ? '<div class="vcard-meta vcard-last num">ostatni ' + esc(fmtDate(lastE.date || lastE.approxDate)) + '</div>' : '') +
+        '</div></div>' + logo +
+        (rems.length ? '<span class="vcard-badge ' + worst + '" title="Przypomnienia" aria-label="' + rems.length + ' ' + plural(rems.length, 'przypomnienie', 'przypomnienia', 'przypomnień') + '">' + rems.length + '</span>' : '') +
         '</a>';
     });
-    html += '</div></section>';
-    html += '<div class="homefoot">' +
+    return html + '</div></section><div class="homefoot">' +
       '<button class="btn" data-act="vehicle-add">' + icon('plus') + 'Dodaj pojazd</button>' +
       '<a class="btn" href="#/sciaga">' + icon('book') + 'Ściąga: co ile wymieniać</a>' +
       '<button class="btn" data-act="settings">' + icon('gear') + 'Ustawienia</button>' +
-      '</div>';
-    return html;
+      '</div></div>';
   }
 
   function sortEntries(list) {
@@ -886,7 +918,17 @@
     });
   }
 
-  var TABS = [['historia', 'Historia'], ['przypomnienia', 'Przypomnienia'], ['zadania', 'Do zrobienia'], ['dane', 'Dane']];
+  // [adres, pełna nazwa, krótka nazwa na wąskie ekrany]
+  var TABS = [['historia', 'Historia', 'Historia'], ['przypomnienia', 'Przypomnienia', 'Terminy'], ['zadania', 'Do zrobienia', 'Zadania'], ['dane', 'Dane', 'Dane']];
+
+  // przebieg jak na liczniku: każda cyfra w osobnym okienku, część po przecinku na czerwono
+  function odoDigits(value) {
+    var frac = false;
+    return '<span class="digits num" aria-hidden="true">' + fmtNum(value).split('').map(function (ch) {
+      if (ch === ',') frac = true;
+      return /\d/.test(ch) ? '<i' + (frac ? ' class="frac"' : '') + '>' + ch + '</i>' : '<b></b>';
+    }).join('') + '</span>';
+  }
 
   function renderVehicle(v, tab) {
     var d = data(), u = unitOf(v), html = '';
@@ -896,45 +938,55 @@
     var rems = remindersFor(v);
     var due = rems.filter(function (r) { return r.level !== 'ok'; });
     var openTasks = tasks.filter(function (t) { return t.status !== 'zrobione'; });
+    var hasKm = v.mileage && v.mileage.value != null;
 
     html += '<div style="' + carVars(v.color) + '">';
     html += '<div class="hero' + (light ? ' hero-light' : '') + '"><div class="hero-top">' +
       '<a class="back" href="#/">' + icon('back') + 'Pojazdy</a>' + syncPill() + '</div>' +
-      '<h1>' + esc(v.name) + '</h1>';
+      '<div class="hero-main"><h1>' + esc(v.name) + '</h1><div class="hero-row">';
     if (v.unit !== 'none') {
-      html += '<button class="odo" data-act="mileage" data-id="' + esc(v.id) + '">' +
-        '<span class="odo-label">' + (u === 'mth' ? 'Motogodziny' : 'Przebieg') + ' · zmień</span>' +
-        '<span class="odo-val num">' + (v.mileage && v.mileage.value != null ? fmtNum(v.mileage.value) : '—') + '<small>' + u + '</small></span>' +
-        (v.mileage && v.mileage.date ? '<span class="odo-sub">stan z ' + esc(fmtDate(v.mileage.date)) + (v.mileage.by && v.mileage.by !== 'arkusz' ? ', ' + esc(v.mileage.by) : '') + '</span>' : '') +
+      html += '<button class="odo" data-act="mileage" data-id="' + esc(v.id) + '" aria-label="' + (u === 'mth' ? 'Motogodziny' : 'Przebieg') + ': ' +
+        (hasKm ? fmtNum(v.mileage.value) + ' ' + u : 'brak') + '. Zmień">' +
+        '<span class="odo-label">' + (u === 'mth' ? 'Motogodziny' : 'Przebieg') + ' · zmień' + icon('edit') + '</span>' +
+        '<span class="odo-val">' + (hasKm ? odoDigits(v.mileage.value) : '—') + '<small>' + u + '</small></span>' +
+        (v.mileage && v.mileage.date ? '<span class="odo-sub num">stan z ' + esc(fmtDate(v.mileage.date)) + (v.mileage.by && v.mileage.by !== 'arkusz' ? ', ' + esc(v.mileage.by) : '') + '</span>' : '') +
         '</button>';
     } else {
-      html += '<div class="odo-sub" style="position:relative;z-index:1">Bez licznika</div>';
+      html += '<div class="odo"><span class="odo-label">Bez licznika</span></div>';
     }
-    html += '</div>';
+    html += brandLogo(v, 'hero-logo') + '</div></div></div>';
 
+    var side = '';
     if (due.length && tab !== 'przypomnienia') {
-      html += '<div class="due">' + due.map(function (r) { return remRow(r, { link: true }); }).join('') + '</div>';
+      var limit = isPhone() ? 2 : 10;
+      side = '<aside class="vside"><h2 class="side-title">Terminy</h2><div class="rlist">' +
+        due.slice(0, limit).map(function (r) { return remRow(r, { link: true }); }).join('') + '</div>' +
+        (due.length > limit ? '<a class="btn btn-ghost btn-block btn-sm more" href="#/v/' + encodeURIComponent(v.id) + '/przypomnienia">Wszystkie terminy (' + due.length + ')</a>' : '') +
+        '</aside>';
     }
-
-    html += '<nav class="tabs" role="tablist">' + TABS.map(function (t) {
-      var count = t[0] === 'historia' ? entries.length : t[0] === 'przypomnienia' ? due.length : t[0] === 'zadania' ? openTasks.length : 0;
-      return '<a role="tab" class="tab' + (tab === t[0] ? ' active' : '') + '" href="#/v/' + encodeURIComponent(v.id) + '/' + t[0] + '">' +
-        t[1] + (count ? '<span class="count">' + count + '</span>' : '') + '</a>';
-    }).join('') + '</nav>';
-
-    if (tab === 'przypomnienia') html += renderReminders(v, rems);
-    else if (tab === 'zadania') html += renderTasks(v, tasks);
-    else if (tab === 'dane') html += renderSpecs(v);
-    else html += renderHistory(v, entries);
 
     var fab = tab === 'zadania' ? ['task-add', 'Dodaj zadanie'] : tab === 'dane' ? ['vehicle-edit', 'Edytuj dane'] : ['entry-add', 'Dodaj naprawę'];
-    html += '<button class="btn btn-car fab" data-act="' + fab[0] + '" data-id="' + esc(v.id) + '">' + icon(tab === 'dane' ? 'edit' : 'plus') + fab[1] + '</button>';
-    html += '</div>';
+    var main = '<div class="vmain"><div class="tabrow"><nav class="tabs" aria-label="Zakładki pojazdu">' + TABS.map(function (t) {
+      var count = t[0] === 'historia' ? entries.length : t[0] === 'przypomnienia' ? due.length : t[0] === 'zadania' ? openTasks.length : 0;
+      return '<a class="tab' + (tab === t[0] ? ' active' : '') + (t[0] === 'przypomnienia' && count ? ' warn' : '') + '"' + (tab === t[0] ? ' aria-current="page"' : '') +
+        ' href="#/v/' + encodeURIComponent(v.id) + '/' + t[0] + '"><span class="t-long">' + t[1] + '</span><span class="t-short">' + t[2] + '</span>' +
+        (count ? '<span class="count' + (t[0] === 'historia' ? ' count-hist' : '') + '">' + count + '</span>' : '') + '</a>';
+    }).join('') + '</nav><div class="actionbar"><button class="btn btn-car" data-act="' + fab[0] + '" data-id="' + esc(v.id) + '">' +
+      icon(tab === 'dane' ? 'edit' : 'plus') + fab[1] + '</button></div></div>';
+
+    if (tab === 'przypomnienia') main += renderReminders(v, rems);
+    else if (tab === 'zadania') main += renderTasks(v, tasks);
+    else if (tab === 'dane') main += renderSpecs(v);
+    else main += renderHistory(v, entries);
+    main += '</div>';
+
+    // na komputerze terminy stoją obok, na mniejszych ekranach nad zakładkami
+    html += '<div class="vbody' + (side ? ' has-side' : '') + '">' + (isWide() ? main + side : side + main) + '</div></div>';
     return html;
   }
 
   function renderHistory(v, entries) {
-    var html = entries.length > 4 ? '<input id="hist-q" class="search" type="search" data-v="' + esc(v.id) + '" placeholder="Szukaj w historii (np. olej, klocki)…" value="' + esc(S.q) + '">' : '';
+    var html = entries.length > 4 ? '<input id="hist-q" class="search" type="search" data-v="' + esc(v.id) + '" aria-label="Szukaj w historii" placeholder="Szukaj, np. olej, klocki…" value="' + esc(S.q) + '">' : '';
     return html + '<div id="hist-list">' + historyList(v, entries) + '</div>';
   }
   function historyList(v, entries) {
@@ -943,7 +995,7 @@
     if (q) list = list.filter(function (e) {
       return [e.work, e.notes, fmtDate(e.date), e.mileage, e.by].join(' ').toLowerCase().indexOf(q) >= 0;
     });
-    if (!list.length) return '<div class="empty">' + (q ? 'Nic nie znaleziono.' : 'Brak wpisów. Dodaj pierwszą naprawę przyciskiem na dole.') + '</div>';
+    if (!list.length) return '<div class="empty">' + (q ? 'Nic nie znaleziono.' : 'Brak wpisów. Dodaj pierwszą naprawę przyciskiem „Dodaj naprawę”.') + '</div>';
     var html = '<ol class="timeline">';
     list.forEach(function (e) {
       var next = '';
@@ -972,17 +1024,18 @@
     } else {
       html += '<div class="rlist">' + rems.map(function (r) {
         return remRow(r, {
+          note: true,
           actions: function (r) {
             var a = '';
             if (r.kind === 'service') a += '<button class="btn btn-sm" data-act="rem-done" data-id="' + esc(r.entry.id) + '">' + icon('check') + 'Zrobione</button>';
             if (r.date) a += '<button class="btn btn-sm" data-act="ics" data-v="' + esc(v.id) + '" data-kind="' + r.kind + '" data-id="' + esc(r.entry ? r.entry.id : '') + '">' + icon('cal') + 'Do kalendarza</button>';
             if (r.kind !== 'service') a += '<button class="btn btn-sm" data-act="vehicle-edit" data-id="' + esc(v.id) + '">' + icon('edit') + 'Zmień datę</button>';
-            return a ? '<div class="actions" style="margin-top:10px;gap:8px">' + a + '</div>' : '';
+            return a ? '<div class="actions">' + a + '</div>' : '';
           }
         });
       }).join('') + '</div>';
     }
-    html += '<p class="hint" style="margin-top:14px">Ostrzeżenie pojawia się ' + fmtNum(warnFor(v)) + ' ' + unitOf(v) + ' przed terminem kilometrowym i ' + DATE_WARN_DAYS + ' dni przed datą. Próg zmienisz w „Dane → Edytuj dane”.</p>';
+    html += '<p class="hint gap-top">Ostrzeżenie pojawia się ' + fmtNum(warnFor(v)) + ' ' + unitOf(v) + ' przed terminem kilometrowym i ' + DATE_WARN_DAYS + ' dni przed datą. Próg zmienisz w „Dane → Edytuj dane”.</p>';
     return html;
   }
 
@@ -996,7 +1049,7 @@
       var s = statusOf(t.status);
       return '<button class="task' + (t.status === 'zrobione' ? ' done' : '') + '" data-act="task-edit" data-id="' + esc(t.id) + '">' +
         '<span class="task-dot" style="background:' + s.color + '"></span>' +
-        '<span class="task-text">' + esc(t.text) + '<div class="task-status">' + esc(s.label) + (t.by && t.by !== 'arkusz' ? ' · ' + esc(t.by) : '') + '</div></span></button>';
+        '<span class="task-text"><span class="task-main">' + esc(t.text) + '</span><span class="task-status">' + esc(s.label) + (t.by && t.by !== 'arkusz' ? ' · ' + esc(t.by) : '') + '</span></span></button>';
     };
     var html = '';
     html += open.length ? '<div class="tasks">' + open.map(item).join('') + '</div>' : '<div class="empty">Nic do zrobienia.</div>';
@@ -1008,7 +1061,7 @@
   function renderSpecs(v) {
     var u = unitOf(v), html = '';
     var specs = (v.specs || []).filter(function (s) { return s && (s[0] || s[1]); });
-    html += '<div class="card"><h3>Dane pojazdu</h3>';
+    html += '<div class="cards"><div class="card"><h3>Dane pojazdu</h3>';
     if (specs.length) {
       html += '<div class="kv">' + specs.map(function (s) { return '<div class="k">' + esc(s[0] || 'Info') + '</div><div>' + esc(s[1]) + '</div>'; }).join('') + '</div>';
     } else html += '<p class="muted">Brak danych.</p>';
@@ -1022,20 +1075,20 @@
       (iv.text ? '<div class="small muted">' + esc(iv.text) + '</div>' : '') + (!iv.km && !iv.months && !iv.text ? '—' : '') + '</div>' +
       '<div class="k">Rodzaj</div><div>' + esc(KINDS[v.kind] || '—') + ' · ' + esc(UNITS[v.unit] || '') + '</div>' +
       '</div></div>';
-    if (v.notes) html += '<div class="card"><h3>Notatki</h3><div class="pre">' + esc(v.notes) + '</div></div>';
-    return html;
+    if (v.notes) html += '<div class="card wide"><h3>Notatki</h3><div class="pre">' + esc(v.notes) + '</div></div>';
+    return html + '</div>';
   }
 
   function renderGuide() {
     return '<div class="pagehead"><a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a><h1>Ściąga</h1></div>' +
-      '<div class="card"><h3>Wymiany co ile (orientacyjnie)</h3><table class="gtable">' +
+      '<div class="cards"><div class="card"><h3>Wymiany co ile (orientacyjnie)</h3><table class="gtable">' +
       GUIDE.map(function (g) { return '<tr><td>' + esc(g[0]) + '</td><td>' + esc(g[1]) + '</td></tr>'; }).join('') +
-      '</table></div>' +
-      '<div class="card"><h3>Strony z częściami i poradami</h3><table class="gtable">' +
-      LINKS.map(function (l) { return '<tr><td><a href="' + esc(l[1]) + '" target="_blank" rel="noopener">' + esc(l[0]) + '</a></td><td></td></tr>'; }).join('') +
-      '</table><p class="hint">Części najlepiej kupować przez przeglądarkę.</p></div>' +
-      '<div class="card"><h3>Legenda listy „Do zrobienia”</h3><div class="legend" style="flex-direction:column;margin:8px 0 12px">' +
-      STATUSES.map(function (s) { return '<span><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>'; }).join('') + '</div></div>';
+      '</table></div><div>' +
+      '<div class="card"><h3>Strony z częściami i poradami</h3><ul class="links">' +
+      LINKS.map(function (l) { return '<li><a href="' + esc(l[1]) + '" target="_blank" rel="noopener">' + esc(l[0]) + '</a></li>'; }).join('') +
+      '</ul><p class="hint gap-top">Części najlepiej kupować przez przeglądarkę.</p></div>' +
+      '<div class="card"><h3>Legenda listy „Do zrobienia”</h3><div class="legend legend-col">' +
+      STATUSES.map(function (s) { return '<span><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>'; }).join('') + '</div></div></div></div>';
   }
 
   /* ------------------------------------------------------------------ routing i render */
@@ -1065,9 +1118,9 @@
       } else if (r.name === 'vehicle') {
         var v = findVehicle(r.id);
         if (v && canSee(v)) { html = renderVehicle(v, r.tab); theme = normHex(v.color); }
-        else if (v) html = '<div class="pagehead"><a class="plain-back" href="#/">' + icon('back') + '</a><h1>Brak dostępu</h1></div>' +
-          '<p class="muted">Tego pojazdu nie ma na Twojej liście pojazdów.</p><a class="btn" href="#/profil">Moje pojazdy</a>';
-        else html = '<div class="pagehead"><a class="plain-back" href="#/">' + icon('back') + '</a><h1>Nie ma takiego pojazdu</h1></div><p class="muted">Mógł zostać usunięty.</p>';
+        else if (v) html = '<div class="pagehead"><a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a><h1>Brak dostępu</h1></div>' +
+          '<p class="lead">Tego pojazdu nie ma na Twojej liście pojazdów.</p><a class="btn" href="#/profil">Moje pojazdy</a>';
+        else html = '<div class="pagehead"><a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a><h1>Nie ma takiego pojazdu</h1></div><p class="lead">Mógł zostać usunięty.</p>';
       } else if (r.name === 'guide') html = renderGuide();
       else html = renderHome();
     }
@@ -1097,36 +1150,77 @@
   }
 
   /* ------------------------------------------------------------------ okna (modale) */
-  var stack = [];
+  var stack = [], dlgNo = 0, byKeyboard = false;
+  var FOCUSABLE = 'a[href], button, input, select, textarea, summary';
   function closeBtn() { return '<button type="button" class="xbtn" data-close aria-label="Zamknij">' + icon('x') + '</button>'; }
+  // nagłówek okna: zostaje na górze, gdy przewija się reszta
+  function sheetHead(title, sub, before) {
+    return '<div class="sheet-head"><div>' + (before || '') + '<h2>' + esc(title) + '</h2>' + (sub ? '<p class="num">' + esc(sub) + '</p>' : '') + '</div>' + closeBtn() + '</div>';
+  }
   function openModal(html, opts) {
     opts = opts || {};
-    var w = document.createElement('div');
+    var w = document.createElement('div'), from = document.activeElement;
     w.className = 'overlay';
     if (opts.style) w.setAttribute('style', opts.style);
-    w.innerHTML = '<div class="sheet" role="dialog" aria-modal="true">' + html + '</div>';
+    w.innerHTML = '<div class="sheet" role="dialog" aria-modal="true" tabindex="-1">' + html + '</div>';
+    var sheet = w.firstChild, h = w.querySelector('h2');
+    if (h) { h.id = 'dlg-' + (++dlgNo); sheet.setAttribute('aria-labelledby', h.id); }
+    if (w.querySelector('.sheet-foot')) sheet.className += ' has-foot';
+    // skąd otwarto okno – tam wraca zaznaczenie po zamknięciu (strona mogła się w międzyczasie przerysować)
+    if (from && from !== document.body && from.getAttribute) w.phFrom = { el: from, act: from.getAttribute('data-act'), id: from.getAttribute('data-id') };
     w.addEventListener('click', function (e) {
-      if (e.target === w && opts.dismissible !== false) closeModal(w);
-      if (e.target.closest && e.target.closest('[data-close]')) closeModal(w);
+      if (e.target === w && opts.dismissible !== false) requestClose(w);
+      if (e.target.closest && e.target.closest('[data-close]')) requestClose(w);
     });
     $('#modals').appendChild(w);
     stack.push(w);
+    // blokada przewijania tła; margines zamiast paska przewijania, żeby strona nie przeskakiwała w bok
+    if (stack.length === 1) document.body.style.paddingRight = Math.max(0, window.innerWidth - document.documentElement.clientWidth) + 'px';
     document.body.style.overflow = 'hidden';
     if (opts.onMount) opts.onMount(w);
-    var f = w.querySelector('[data-autofocus]');
-    if (f) setTimeout(function () { f.focus(); }, 80);
+    if (opts.dismissible === false) w.phStart = formState(w);
+    var f = w.querySelector('[data-autofocus]') || sheet;
+    setTimeout(function () { if (stack.indexOf(w) >= 0) f.focus({ preventScroll: f === sheet }); }, 80);
     return w;
+  }
+  // wartości wszystkich pól – żeby wiedzieć, czy coś wpisano
+  function formState(w) {
+    return $$('input, select, textarea, .status-opt.sel', w).map(function (x) {
+      return x.type === 'checkbox' ? String(x.checked) : x.tagName === 'BUTTON' ? x.getAttribute('data-status') : x.value;
+    }).join('\n\n');
+  }
+  // zamknięcie przez człowieka (X, Anuluj, Esc): nie gubimy wpisanego tekstu bez pytania
+  function requestClose(w) {
+    if (w.phStart != null && formState(w) !== w.phStart && !confirm('Odrzucić wpisane zmiany?')) return;
+    closeModal(w);
   }
   function closeModal(w) {
     w = w || stack[stack.length - 1];
     if (!w) return;
-    var i = stack.indexOf(w);
+    var i = stack.indexOf(w), from = w.phFrom;
     if (i >= 0) stack.splice(i, 1);
     if (w.parentNode) w.parentNode.removeChild(w);
-    if (!stack.length) document.body.style.overflow = '';
+    if (!stack.length) document.body.style.overflow = document.body.style.paddingRight = '';
+    if (!from) return;
+    var el = document.body.contains(from.el) ? from.el : from.act ? $$('[data-act="' + from.act + '"]').filter(function (x) { return x.getAttribute('data-id') === from.id; })[0] : null;
+    if (el) try { el.focus({ preventScroll: true, focusVisible: byKeyboard }); } catch (e) { /* */ }
   }
   function closeAllModals() { while (stack.length) closeModal(stack[stack.length - 1]); }
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && stack.length) closeModal(); });
+  document.addEventListener('mousedown', function () { byKeyboard = false; });
+  document.addEventListener('touchstart', function () { byKeyboard = false; }, { passive: true });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Tab' || e.key === 'Escape' || e.key === 'Enter') byKeyboard = true;
+    var w = stack[stack.length - 1];
+    if (!w) return;
+    if (e.key === 'Escape') { e.preventDefault(); requestClose(w); return; }
+    if (e.key !== 'Tab') return;
+    // Tab krąży tylko po otwartym oknie
+    var list = $$(FOCUSABLE, w).filter(function (x) { return !x.disabled && x.offsetWidth > 0; });
+    if (!list.length) return;
+    var first = list[0], last = list[list.length - 1], cur = document.activeElement;
+    if (!w.contains(cur) || (e.shiftKey && (cur === first || cur === w.firstChild))) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    else if (!e.shiftKey && cur === last) { e.preventDefault(); first.focus(); }
+  });
 
   var toastTimer = null;
   function toast(msg, ms) {
@@ -1140,14 +1234,13 @@
   /* ---------- przebieg */
   function openMileage(v) {
     var u = unitOf(v), last = v.mileage;
-    var html = '<div class="sheet-accent"></div>' +
-      '<div class="sheet-head"><div><h2>' + (u === 'mth' ? 'Ile jest motogodzin?' : 'Jaki jest teraz przebieg?') + '</h2><p>' + esc(v.name) + '</p></div>' + closeBtn() + '</div>' +
+    var html = sheetHead(u === 'mth' ? 'Ile jest motogodzin?' : 'Jaki jest teraz przebieg?', v.name) +
       '<form id="m-form" novalidate>' +
-      '<input class="big-input" id="m-val" inputmode="' + (u === 'mth' ? 'decimal' : 'numeric') + '" autocomplete="off" placeholder="' + (last && last.value != null ? esc(fmtNum(last.value)) : '0') + '" data-autofocus aria-label="Aktualny przebieg">' +
-      '<div class="unit-tag num">' + (u === 'mth' ? 'motogodziny' : 'kilometry') +
-      (last && last.value != null ? '<br>ostatnio: ' + fmtNum(last.value) + ' ' + u + ' (' + esc(fmtDate(last.date)) + (last.by && last.by !== 'arkusz' ? ', ' + esc(last.by) : '') + ')' : '') + '</div>' +
-      '<div id="m-err" class="hint" style="color:#ff8a8a;text-align:center"></div>' +
-      '<div class="actions"><button type="button" class="btn" data-close>Pomiń</button><button type="submit" class="btn btn-car">Zapisz przebieg</button></div>' +
+      '<input class="big-input" id="m-val" inputmode="' + (u === 'mth' ? 'decimal' : 'numeric') + '" autocomplete="off" placeholder="' + (last && last.value != null ? esc(fmtNum(last.value)) : '0') + '" data-autofocus aria-label="' + (u === 'mth' ? 'Aktualne motogodziny' : 'Aktualny przebieg w kilometrach') + '" aria-describedby="m-err">' +
+      '<div class="unit-tag">' + (u === 'mth' ? 'motogodziny' : 'kilometry') + '</div>' +
+      (last && last.value != null ? '<div class="last num">ostatnio ' + fmtNum(last.value) + ' ' + u + ' (' + esc(fmtDate(last.date)) + (last.by && last.by !== 'arkusz' ? ', ' + esc(last.by) : '') + ')</div>' : '') +
+      '<div id="m-err" class="hint err-text" role="alert"></div>' +
+      '<div class="sheet-foot"><div class="actions"><button type="button" class="btn" data-close>Pomiń</button><button type="submit" class="btn btn-car">Zapisz przebieg</button></div></div>' +
       '</form>';
     openModal(html, {
       style: carVars(v.color),
@@ -1156,7 +1249,7 @@
           e.preventDefault();
           var val = parseNum($('#m-val', w).value);
           if (val == null) { closeModal(w); return; }
-          if (isNaN(val) || val < 0) { $('#m-err', w).textContent = 'Wpisz samą liczbę, np. 160500'; return; }
+          if (isNaN(val) || val < 0) { $('#m-err', w).textContent = 'Wpisz samą liczbę, np. 160500'; $('#m-val', w).focus(); return; }
           if (last && last.value != null && val < Number(last.value) &&
             !confirm('Nowy przebieg (' + fmtNum(val) + ') jest mniejszy niż poprzedni (' + fmtNum(last.value) + '). Zapisać mimo to?')) return;
           commit({ t: 'mileage', id: v.id, value: val, date: todayISO() });
@@ -1176,12 +1269,11 @@
     var others = due.filter(function (r) { return km.indexOf(r) < 0; });
     var overdue = km.length ? km.some(function (r) { return kmLevel(r) === 'overdue'; }) : due.some(function (r) { return r.level === 'overdue'; });
     var title = km.length ? (overdue ? 'Czas na serwis!' : 'Zbliża się serwis') : 'Pamiętaj o terminach';
-    var html = '<div class="sheet-head"><div><div class="alert-icon ' + (overdue ? 'bad' : 'warn') + '">' + icon(km.length ? 'wrench' : 'alert') + '</div>' +
-      '<h2>' + title + '</h2><p>' + esc(v.name) + ' · ' + fmtNum(v.mileage.value) + ' ' + unitOf(v) + '</p></div>' + closeBtn() + '</div>' +
+    var html = sheetHead(title, v.name + ' · ' + fmtNum(v.mileage.value) + ' ' + unitOf(v), '<div class="alert-icon ' + (overdue ? 'bad' : 'warn') + '">' + icon(km.length ? 'wrench' : 'alert') + '</div>') +
       (km.length ? '<div class="rlist">' + km.map(function (r) { return remRow(r); }).join('') + '</div>' : '') +
-      (others.length ? (km.length ? '<h3 class="small muted" style="margin:16px 2px 8px;text-transform:uppercase;letter-spacing:.08em">Inne terminy</h3>' : '') +
+      (others.length ? (km.length ? '<h3 class="sub-title">Inne terminy</h3>' : '') +
         '<div class="rlist">' + others.map(function (r) { return remRow(r); }).join('') + '</div>' : '') +
-      '<div class="actions"><button class="btn btn-car" data-close>OK, rozumiem</button></div>';
+      '<div class="sheet-foot"><div class="actions"><button class="btn btn-car" data-close>OK, rozumiem</button></div></div>';
     openModal(html, { style: carVars(v.color) });
     notify(title + ' – ' + v.name, km.concat(others).map(function (r) { return r.title + ': ' + partsText(r); }).join('\n'), 'ph-' + v.id);
   }
@@ -1195,8 +1287,7 @@
     });
     var dateVal = isFullDate(e.date) ? e.date : (isNew ? todayISO() : '');
     var kmDefault = isNew ? (v.mileage && v.mileage.value != null ? v.mileage.value : '') : (e.mileage == null ? '' : e.mileage);
-    var html = '<div class="sheet-accent"></div>' +
-      '<div class="sheet-head"><div><h2>' + (isNew ? 'Nowa naprawa / serwis' : 'Edytuj wpis') + '</h2><p>' + esc(v.name) + '</p></div>' + closeBtn() + '</div>' +
+    var html = sheetHead(isNew ? 'Nowa naprawa' : 'Edytuj wpis', v.name) +
       '<form id="e-form" novalidate>' +
       '<div class="row">' +
       '<label class="field"><span>Data</span><input id="e-date" type="date" value="' + esc(dateVal) + '">' +
@@ -1204,7 +1295,7 @@
       (v.unit !== 'none' ? '<label class="field"><span>' + (u === 'mth' ? 'Motogodziny' : 'Przebieg (km)') + '</span><input id="e-km" inputmode="' + (u === 'mth' ? 'decimal' : 'numeric') + '" value="' + esc(kmDefault === '' ? '' : String(kmDefault)) + '" placeholder="np. 160500"></label>' : '') +
       '</div>' +
       '<label class="field"><span>Co było zrobione</span><textarea id="e-work" placeholder="np. olej Castrol 5W30, filtr oleju, filtr kabinowy" data-autofocus>' + esc(e.work || '') + '</textarea></label>' +
-      '<label class="field"><span>Uwagi (opcjonalnie)</span><textarea id="e-notes" style="min-height:64px" placeholder="np. kto robił, cena, co kupić następnym razem">' + esc(e.notes || '') + '</textarea></label>' +
+      '<label class="field"><span>Uwagi (opcjonalnie)</span><textarea id="e-notes" class="ta-s" placeholder="np. kto robił, cena, co kupić następnym razem">' + esc(e.notes || '') + '</textarea></label>' +
       '<fieldset class="fieldset"><legend>Następny serwis – przypomnienie</legend>' +
       (v.unit !== 'none' ? '<label class="field"><span>Przy przebiegu (' + u + ')</span><div class="inline"><input id="e-nkm" inputmode="' + (u === 'mth' ? 'decimal' : 'numeric') + '" value="' + esc(next.km == null ? '' : String(next.km)) + '" placeholder="np. 175000">' +
         (iv.km ? '<button type="button" class="btn" data-plus-km="' + iv.km + '">+' + fmtNum(iv.km) + '</button>' : '') + '</div></label>' : '') +
@@ -1213,7 +1304,7 @@
       '<label class="field"><span>Czego dotyczy (opcjonalnie)</span><input id="e-nnote" value="' + esc(next.note || '') + '" placeholder="np. olej i filtry, filtr gazu"></label>' +
       (!isNew && (next.km != null || next.date) ? '<label class="check"><input type="checkbox" id="e-ndone"' + (next.done ? ' checked' : '') + '><span>To przypomnienie jest już zrobione</span></label>' : '') +
       '</fieldset>' +
-      (open.length ? '<fieldset class="fieldset"><legend>Ta naprawa załatwia wcześniejsze przypomnienie?</legend>' +
+      (open.length ? '<fieldset class="fieldset"><legend>Załatwia wcześniejsze przypomnienie?</legend>' +
         open.map(function (x) {
           var bits = [];
           if (x.next.km != null) bits.push(fmtNum(x.next.km) + ' ' + u);
@@ -1221,12 +1312,11 @@
           return '<label class="check"><input type="checkbox" class="e-close" value="' + esc(x.id) + '"><span>' + esc(x.next.note || summarize(x.work, 60)) +
             '<div class="small muted">termin: ' + esc(bits.join(' / ')) + ' · wpis z ' + esc(fmtDate(x.date)) + '</div></span></label>';
         }).join('') + '</fieldset>' : '') +
-      '<div id="e-err" class="notice err hidden"></div>' +
-      '<div class="actions">' +
-      (!isNew ? '<button type="button" class="btn btn-danger" id="e-del">Usuń</button>' : '') +
-      '<button type="button" class="btn" data-close>Anuluj</button>' +
-      '<button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div>' +
       (!isNew && (e.by || e.createdAt) ? '<p class="hint">Dodane: ' + esc(e.by === 'arkusz' ? 'z arkusza' : (e.by || '')) + (e.editedBy ? ' · ostatnio zmienione: ' + esc(e.editedBy) + ', ' + esc(fmtDateTime(e.updatedAt)) : '') + '</p>' : '') +
+      '<div class="sheet-foot"><div id="e-err" class="notice err hidden" role="alert"></div><div class="actions">' +
+      (!isNew ? '<button type="button" class="btn btn-danger" id="e-del">' + icon('trash') + 'Usuń</button>' : '') +
+      '<button type="button" class="btn" data-close>Anuluj</button>' +
+      '<button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div></div>' +
       '</form>';
     openModal(html, {
       style: carVars(v.color),
@@ -1262,7 +1352,11 @@
           if (!work && km == null) problems.push('Wpisz, co było zrobione.');
           if (km != null && isNaN(km)) problems.push('Przebieg musi być liczbą, np. 160500.');
           if (nkm != null && isNaN(nkm)) problems.push('Przebieg następnego serwisu musi być liczbą.');
-          if (problems.length) { err.textContent = problems.join(' '); err.classList.remove('hidden'); return; }
+          if (problems.length) {
+            err.textContent = problems.join(' '); err.classList.remove('hidden');
+            $(!work && km == null ? '#e-work' : km != null && isNaN(km) ? '#e-km' : '#e-nkm', w).focus();
+            return;
+          }
           var ent = isNew ? { id: uid(), vehicleId: v.id, createdAt: nowISO(), by: who() } : clone(e);
           ent.date = date || (isNew ? todayISO() : e.date);
           ent.approxDate = isFullDate(ent.date) ? ent.date : (e.approxDate || null);
@@ -1290,16 +1384,15 @@
   /* ---------- zadania */
   function openTask(v, task) {
     var isNew = !task, t = task || { status: 'kup_montaz' };
-    var html = '<div class="sheet-accent"></div>' +
-      '<div class="sheet-head"><div><h2>' + (isNew ? 'Nowe zadanie' : 'Zadanie') + '</h2><p>' + esc(v.name) + '</p></div>' + closeBtn() + '</div>' +
+    var html = sheetHead(isNew ? 'Nowe zadanie' : 'Zadanie', v.name) +
       '<form id="t-form" novalidate>' +
-      '<label class="field"><span>Co trzeba zrobić / kupić</span><textarea id="t-text" style="min-height:70px" data-autofocus placeholder="np. wymiana klocków hamulcowych">' + esc(t.text || '') + '</textarea></label>' +
-      '<div class="field"><span>Status</span><div class="status-opts">' +
+      '<label class="field"><span>Co trzeba zrobić / kupić</span><textarea id="t-text" class="ta-s" data-autofocus placeholder="np. wymiana klocków hamulcowych">' + esc(t.text || '') + '</textarea></label>' +
+      '<div class="field" role="group" aria-label="Status"><span>Status</span><div class="status-opts">' +
       STATUSES.map(function (s) {
-        return '<button type="button" class="status-opt' + (s.id === t.status ? ' sel' : '') + '" data-status="' + s.id + '"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</button>';
+        return '<button type="button" class="status-opt' + (s.id === t.status ? ' sel' : '') + '" aria-pressed="' + (s.id === t.status) + '" data-status="' + s.id + '"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</button>';
       }).join('') + '</div></div>' +
-      '<div class="actions">' + (!isNew ? '<button type="button" class="btn btn-danger" id="t-del">Usuń</button>' : '') +
-      '<button type="button" class="btn" data-close>Anuluj</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div>' +
+      '<div class="sheet-foot"><div id="t-err" class="notice err hidden" role="alert"></div><div class="actions">' + (!isNew ? '<button type="button" class="btn btn-danger" id="t-del">' + icon('trash') + 'Usuń</button>' : '') +
+      '<button type="button" class="btn" data-close>Anuluj</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div></div>' +
       '</form>';
     openModal(html, {
       style: carVars(v.color),
@@ -1309,7 +1402,7 @@
         $$('.status-opt', w).forEach(function (b) {
           b.addEventListener('click', function () {
             status = b.getAttribute('data-status');
-            $$('.status-opt', w).forEach(function (x) { x.classList.toggle('sel', x === b); });
+            $$('.status-opt', w).forEach(function (x) { x.classList.toggle('sel', x === b); x.setAttribute('aria-pressed', String(x === b)); });
           });
         });
         var del = $('#t-del', w);
@@ -1320,7 +1413,7 @@
         $('#t-form', w).addEventListener('submit', function (ev) {
           ev.preventDefault();
           var text = $('#t-text', w).value.trim();
-          if (!text) { $('#t-text', w).focus(); return; }
+          if (!text) { var te = $('#t-err', w); te.textContent = 'Wpisz, co trzeba zrobić.'; te.classList.remove('hidden'); $('#t-text', w).focus(); return; }
           var nt = isNew ? { id: uid(), vehicleId: v.id, createdAt: nowISO(), by: who() } : clone(t);
           nt.text = text; nt.status = status; nt.updatedAt = nowISO();
           commit({ t: 'task.put', task: nt });
@@ -1349,32 +1442,32 @@
     var opt = function (obj, sel) {
       return Object.keys(obj).map(function (k) { return '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + esc(obj[k]) + '</option>'; }).join('');
     };
-    var html = '<div class="sheet-accent"></div>' +
-      '<div class="sheet-head"><div><h2>' + (isNew ? 'Nowy pojazd' : 'Dane pojazdu') + '</h2>' + (isNew ? '' : '<p>' + esc(v.name) + '</p>') + '</div>' + closeBtn() + '</div>' +
+    var html = sheetHead(isNew ? 'Nowy pojazd' : 'Dane pojazdu', isNew ? '' : v.name) +
       '<form id="v-form" novalidate>' +
       '<label class="field"><span>Nazwa</span><input id="v-name" value="' + esc(v.name) + '" placeholder="np. Skoda Octavia 2019" data-autofocus></label>' +
-      '<div class="field"><span>Kolor pojazdu (kolor szczegółów w aplikacji)</span><input id="v-color" type="color" value="' + esc(normHex(v.color).toLowerCase()) + '">' +
+      '<div class="field"><span>Kolor pojazdu</span><input id="v-color" type="color" aria-label="Dowolny kolor pojazdu" value="' + esc(normHex(v.color).toLowerCase()) + '">' +
       '<div class="swatches">' + PRESET_COLORS.map(function (c) {
         return '<button type="button" class="swatch' + (normHex(v.color) === c ? ' sel' : '') + '" data-color="' + c + '" style="background:' + c + '" aria-label="Kolor ' + c + '"></button>';
-      }).join('') + '</div></div>' +
+      }).join('') + '</div><div class="hint">W tym kolorze będą szczegóły na stronie pojazdu.</div></div>' +
       '<div class="row"><label class="field"><span>Rodzaj</span><select id="v-kind">' + opt(KINDS, v.kind) + '</select></label>' +
       '<label class="field"><span>Licznik</span><select id="v-unit">' + opt(UNITS, v.unit) + '</select></label></div>' +
-      '<label class="field"><span>Dane (każda informacja w osobnej linii: „Nazwa: wartość”)</span><textarea id="v-specs" style="min-height:130px" placeholder="Nr rej.: TJE00000&#10;VIN: …&#10;Rok produkcji: 2020">' + esc(specsToText(v.specs)) + '</textarea></label>' +
+      '<label class="field"><span>Dane</span><textarea id="v-specs" class="ta-l" placeholder="Nr rej.: TJE00000&#10;VIN: …&#10;Rok produkcji: 2020">' + esc(specsToText(v.specs)) + '</textarea>' +
+      '<div class="hint">Każda informacja w osobnej linii: „Nazwa: wartość”.</div></label>' +
       '<fieldset class="fieldset"><legend>Serwis okresowy</legend><div class="row">' +
-      '<label class="field"><span>Co ile (km / mth)</span><input id="v-ikm" inputmode="numeric" value="' + esc(iv.km == null ? '' : String(iv.km)) + '"></label>' +
-      '<label class="field"><span>albo co ile miesięcy</span><input id="v-imo" inputmode="numeric" value="' + esc(iv.months == null ? '' : String(iv.months)) + '"></label></div>' +
+      '<label class="field"><span>Co ile km / mth</span><input id="v-ikm" inputmode="numeric" value="' + esc(iv.km == null ? '' : String(iv.km)) + '"></label>' +
+      '<label class="field"><span>Albo co ile miesięcy</span><input id="v-imo" inputmode="numeric" value="' + esc(iv.months == null ? '' : String(iv.months)) + '"></label></div>' +
       '<label class="field"><span>Opis</span><input id="v-itext" value="' + esc(iv.text || '') + '" placeholder="np. wymiana olejów i filtrów co 15 tys km albo co rok"></label>' +
-      '<label class="field"><span>Ostrzegaj tyle km / mth przed serwisem</span><input id="v-warn" inputmode="numeric" value="' + esc(String(warnFor(v))) + '"></label></fieldset>' +
+      '<label class="field"><span>Ostrzegaj tyle km / mth przed</span><input id="v-warn" inputmode="numeric" value="' + esc(String(warnFor(v))) + '"></label></fieldset>' +
       '<fieldset class="fieldset"><legend>Ubezpieczenie OC</legend><div class="row">' +
       '<label class="field"><span>Ważne do</span><input id="v-oc" type="date" value="' + esc(isFullDate(oc.until) ? oc.until : '') + '"></label>' +
       '<label class="field"><span>Notatka</span><input id="v-ocn" value="' + esc(oc.note || '') + '" placeholder="np. nr polisy"></label></div></fieldset>' +
       '<fieldset class="fieldset"><legend>Badanie techniczne</legend><div class="row">' +
       '<label class="field"><span>Ważne do</span><input id="v-bt" type="date" value="' + esc(isFullDate(bt.until) ? bt.until : '') + '"></label>' +
       '<label class="field"><span>Notatka</span><input id="v-btn" value="' + esc(bt.note || '') + '"></label></div></fieldset>' +
-      '<label class="field"><span>Notatki</span><textarea id="v-notes" style="min-height:70px">' + esc(v.notes || '') + '</textarea></label>' +
-      '<div id="v-err" class="notice err hidden"></div>' +
-      '<div class="actions">' + (!isNew ? '<button type="button" class="btn btn-danger" id="v-del">Usuń pojazd</button>' : '') +
-      '<button type="button" class="btn" data-close>Anuluj</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div>' +
+      '<label class="field"><span>Notatki</span><textarea id="v-notes" class="ta-s">' + esc(v.notes || '') + '</textarea></label>' +
+      '<div class="sheet-foot"><div id="v-err" class="notice err hidden" role="alert"></div><div class="actions">' +
+      (!isNew ? '<button type="button" class="btn btn-danger" id="v-del" aria-label="Usuń pojazd">' + icon('trash') + 'Usuń</button>' : '') +
+      '<button type="button" class="btn" data-close>Anuluj</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div></div>' +
       '</form>';
     var w = openModal(html, {
       style: carVars(v.color),
@@ -1402,7 +1495,7 @@
           ev.preventDefault();
           var name = $('#v-name', w).value.trim();
           var err = $('#v-err', w);
-          if (!name) { err.textContent = 'Podaj nazwę pojazdu.'; err.classList.remove('hidden'); return; }
+          if (!name) { err.textContent = 'Podaj nazwę pojazdu.'; err.classList.remove('hidden'); $('#v-name', w).focus(); return; }
           var num = function (id) { var n = parseNum($(id, w).value); return n == null || isNaN(n) ? null : n; };
           var fields = {
             name: name,
@@ -1442,7 +1535,7 @@
   function renderPeopleAdmin(me) {
     var users = data().users.slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'pl'); });
     return '<div class="card"><h3>Osoby w dzienniku</h3>' +
-      '<p class="small muted" style="margin:4px 0 10px">Usunięcie osoby nie kasuje jej wpisów ani pojazdów – znika tylko z listy „Kim jesteś?”.</p>' +
+      '<p class="small muted">Usunięcie osoby nie kasuje jej wpisów ani pojazdów – znika tylko z listy „Kim jesteś?”.</p>' +
       '<div class="ulist urows">' + users.map(function (u) {
         var isMe = u.id === me.id;
         return '<div class="upick urow' + (isMe ? ' me' : '') + '">' +
@@ -1456,38 +1549,38 @@
   function openSettings() {
     var n = S.pending.length, me = currentUser();
     var notifState = !('Notification' in window) ? 'unsupported' : Notification.permission;
-    var html = '<div class="sheet-head"><div><h2>Ustawienia</h2><p>Petrolheads ' + APP_VERSION + '</p></div>' + closeBtn() + '</div>' +
+    var html = sheetHead('Ustawienia', 'Petrolheads ' + APP_VERSION) +
       '<div class="notice' + (S.status === 'error' ? ' err' : '') + '">' +
-      '<p><b>Synchronizacja</b>' + (TEST_SEED ? ' (tryb testowy – zapis tylko w tej przeglądarce)' : '') + '</p>' +
-      '<p class="muted small">Dane: ' + esc(TEST_SEED ? TEST_SEED : S.cfg.repo) + '<br>Ostatnia synchronizacja: ' + esc(fmtDateTime(S.lastSync)) +
+      '<h3>Synchronizacja</h3>' + (TEST_SEED ? '<p class="small">Tryb testowy – zapis tylko w tej przeglądarce.</p>' : '') +
+      '<p class="muted small num">Dane: ' + esc(TEST_SEED ? TEST_SEED : S.cfg.repo) + '<br>Ostatnia synchronizacja: ' + esc(fmtDateTime(S.lastSync)) +
       '<br>Zmiany czekające na wysłanie: ' + n + '</p>' +
-      '<p class="muted small">Synchronizacja jest automatyczna: Twoje zmiany wysyłają się od razu, a zmiany innych osób pojawiają się same (sprawdzanie co ' + Math.round(POLL_MS / 1000) + ' s, gdy aplikacja jest otwarta, i zawsze po jej włączeniu).</p>' +
-      (S.error ? '<p class="small" style="color:#ff8a8a">' + esc(errorText(S.error)) + '</p>' : '') +
+      '<p class="muted small">Twoje zmiany wysyłają się od razu, a zmiany innych osób pojawiają się same (sprawdzanie co ' + Math.round(POLL_MS / 1000) + ' s, gdy aplikacja jest otwarta, i zawsze po jej włączeniu).</p>' +
+      (S.error ? '<p class="small err-text">' + esc(errorText(S.error)) + '</p>' : '') +
       '<div class="actions"><button class="btn btn-sm" id="st-sync">' + icon('sync') + 'Synchronizuj teraz</button></div></div>' +
-      (me ? '<div class="card"><h3>Osoba</h3><p style="margin:8px 0 2px">Jesteś: <b>' + esc(me.name) + '</b></p>' +
-        '<p class="small muted" style="margin:0">' + esc(userSummary(me)) + '. ' +
+      (me ? '<div class="card"><h3>Osoba</h3><p>Jesteś: <b>' + esc(me.name) + '</b></p>' +
+        '<p class="small muted">' + esc(userSummary(me)) + '. ' +
         (me.serwis ? 'Widzisz i edytujesz wszystkie pojazdy.' : 'Widzisz i edytujesz tylko swoje pojazdy.') + '</p>' +
-        '<div class="actions" style="margin:10px 0 12px"><button class="btn btn-sm" id="st-mine">' + icon('check') + 'Moje pojazdy</button>' +
+        '<div class="actions"><button class="btn btn-sm" id="st-mine">' + icon('check') + 'Moje pojazdy</button>' +
         '<button class="btn btn-sm" id="st-switch">Zmień osobę</button></div></div>' : '') +
       (isAdmin(me) ? renderPeopleAdmin(me) : '') +
-      (!TEST_SEED ? '<form id="st-form" novalidate>' +
-        '<label class="field"><span>Nowy klucz dostępu (zostaw puste, żeby nie zmieniać)</span><input id="st-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>' +
+      (!TEST_SEED ? '<form id="st-form" class="card" novalidate><h3>Połączenie</h3>' +
+        '<label class="field"><span>Nowy klucz dostępu</span><input id="st-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"><div class="hint">Zostaw puste, żeby nie zmieniać.</div></label>' +
         '<label class="field"><span>Repozytorium z danymi</span><input id="st-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo) + '"></label>' +
         '<button class="btn btn-block" type="submit">' + icon('check') + 'Zapisz ustawienia</button></form>' : '') +
-      '<div class="card" style="margin-top:16px"><h3>Powiadomienia</h3><p class="small muted">' +
+      '<div class="card"><h3>Powiadomienia</h3><p class="small muted">' +
       (notifState === 'granted' ? 'Włączone – raz dziennie, przy otwarciu aplikacji, dostaniesz powiadomienie o zbliżających się terminach.' :
         notifState === 'denied' ? 'Zablokowane w ustawieniach przeglądarki.' :
           notifState === 'unsupported' ? 'Ta przeglądarka nie obsługuje powiadomień. Na iPhonie działają po dodaniu aplikacji do ekranu początkowego.' :
             'Aplikacja może pokazywać powiadomienie o zbliżających się terminach przy otwarciu.') + '</p>' +
-      (notifState === 'default' ? '<div class="actions" style="margin:0 0 12px"><button class="btn btn-sm" id="st-notif">Włącz powiadomienia</button></div>' : '') +
-      '<p class="small muted">Terminy z datą (OC, przegląd, serwis) możesz też dodać do kalendarza w telefonie – przycisk „Do kalendarza” w zakładce Przypomnienia.</p></div>' +
+      '<p class="small muted">Terminy z datą (OC, przegląd, serwis) możesz też dodać do kalendarza w telefonie – przycisk „Do kalendarza” przy terminach pojazdu.</p>' +
+      (notifState === 'default' ? '<div class="actions"><button class="btn btn-sm" id="st-notif">Włącz powiadomienia</button></div>' : '') + '</div>' +
       '<div class="card"><h3>Na ekran początkowy</h3><p class="small muted">Android / Windows (Chrome, Edge): menu ⋮ → „Zainstaluj aplikację” lub „Dodaj do ekranu głównego”.<br>iPhone (Safari): przycisk Udostępnij → „Do ekranu początkowego”.<br>Windows 7: użyj Chrome 109 lub Firefox 115 ESR.</p></div>' +
-      '<div class="card"><h3>Kopia danych</h3><div class="actions" style="margin:6px 0 12px">' +
-      '<button class="btn btn-sm" id="st-export">' + icon('download') + 'Pobierz kopię (JSON)</button>' +
-      '<button class="btn btn-sm" id="st-import">Wczytaj dane z pliku…</button></div></div>' +
+      '<div class="card"><h3>Kopia danych</h3><div class="actions">' +
+      '<button class="btn btn-sm" id="st-export">' + icon('download') + 'Pobierz kopię</button>' +
+      '<button class="btn btn-sm" id="st-import">Wczytaj z pliku…</button></div></div>' +
       (!TEST_SEED ? '<div class="actions"><button class="btn btn-danger btn-block" id="st-logout">Odłącz to urządzenie</button></div>' : '');
     openModal(html, {
-      style: carVars('#e8382d'),
+      style: carVars(ACCENT),
       onMount: function (w) {
         $('#st-sync', w).addEventListener('click', function () { closeModal(w); sync().then(function () { toast(S.status === 'ok' ? 'Zsynchronizowano ✓' : errorText(S.error)); }); });
         var mine = $('#st-mine', w), sw = $('#st-switch', w);
@@ -1730,6 +1823,13 @@
   });
 
   window.addEventListener('hashchange', onRoute);
+  // zmiana układu przy obrocie telefonu albo zmianie wielkości okna (progi jak w styles.css)
+  ['(min-width: 600px)', '(min-width: 1024px)'].forEach(function (q) {
+    var m = window.matchMedia ? window.matchMedia(q) : null;
+    if (!m) return;
+    var again = function () { render(); };
+    if (m.addEventListener) m.addEventListener('change', again); else if (m.addListener) m.addListener(again); // starsze Safari
+  });
   // Autosynchronizacja: od razu po każdej zmianie (scheduleSync), po powrocie do aplikacji,
   // po odzyskaniu internetu i co POLL_MS, dopóki aplikacja jest na ekranie.
   window.addEventListener('online', function () { sync(); });
@@ -1756,6 +1856,16 @@
   if ('serviceWorker' in navigator && !TEST_SEED) {
     window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { /* */ }); });
   }
+
+  // starsze Safari nie zna „gap” w układzie flex – wtedy styles.css używa marginesów (.no-gap)
+  (function () {
+    var t = document.createElement('div');
+    t.setAttribute('style', 'display:flex;flex-direction:column;row-gap:1px;position:absolute;visibility:hidden');
+    t.appendChild(document.createElement('i')); t.appendChild(document.createElement('i'));
+    document.body.appendChild(t);
+    if (t.scrollHeight !== 1) document.documentElement.className += ' no-gap';
+    document.body.removeChild(t);
+  })();
 
   // start
   recompute();

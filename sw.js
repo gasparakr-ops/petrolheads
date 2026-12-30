@@ -1,8 +1,10 @@
 /* Service worker: aplikacja otwiera się też bez internetu.
    Najpierw sieć (żeby zawsze była najnowsza wersja), a gdy jej brak – kopia z pamięci.
    Zapytań do GitHub API nie dotyka – nimi zarządza app.js. */
-var CACHE = 'petrolheads-v5'; // 1.4.0: usuwanie osób, znaczek Maserati
-var SHELL = ['./', 'index.html', 'styles.css', 'logos.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+var CACHE = 'petrolheads-v6'; // 1.5.0: nowy wygląd i czcionki
+var SHELL = ['./', 'index.html', 'styles.css', 'logos.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
+  'barlow-condensed-latin-800-normal.woff2', 'barlow-condensed-latin-ext-800-normal.woff2',
+  'barlow-latin-400-normal.woff2', 'barlow-latin-ext-400-normal.woff2', 'barlow-latin-600-normal.woff2', 'barlow-latin-ext-600-normal.woff2'];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));
