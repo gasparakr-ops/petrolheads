@@ -1,14 +1,29 @@
-/* Petrolheads – rodzinny dziennik napraw.
+/* Petrolheads – dziennik napraw.
  *
- * Dane leżą w pliku dane.json w PRYWATNYM repozytorium GitHuba i są czytane / zapisywane
+ * Dziennik wspólny: dane leżą w pliku dane.json w PRYWATNYM repozytorium GitHuba i są czytane / zapisywane
  * przez GitHub API (każde urządzenie ma własną kopię i kolejkę zmian, więc działa też offline).
+ * Dziennik założony w aplikacji: dane są tylko na tym urządzeniu.
+ * Kont i uprawnień wewnątrz jednego dziennika pilnuje aplikacja (nie serwer); osobne dzienniki to osobne repozytoria i klucze.
  * Kod celowo nie używa nowszych funkcji niż Chrome 109 / Firefox 115 – to ostatnie wersje na Windows 7.
  */
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.6.0'; // przy nowej wersji zmień też VERSION w sw.js
-  var DEFAULT_REPO = 'gasparakr-ops/petrolheads-dane';
+  // index.html z poprzedniej wersji (z pamięci przeglądarki) nie zna nowych plików – wtedy wczytujemy je sami
+  if (!window.PH_REM || !window.PH_KONTO) {
+    if (!window.PH_RETRY) {
+      window.PH_RETRY = 1;
+      ['reminders.js', 'konto.js', 'app.js'].forEach(function (src) {
+        var el = document.createElement('script');
+        el.src = src; el.async = false;
+        document.body.appendChild(el);
+      });
+    }
+    return;
+  }
+  var REM = window.PH_REM, K = window.PH_KONTO;
+
+  var APP_VERSION = '2.0.0'; // przy nowej wersji zmień też VERSION w sw.js
   var DATA_PATH = 'dane.json';
   var POLL_MS = 15000; // jak często sprawdzać zmiany innych osób, gdy aplikacja jest na ekranie
   var params = new URLSearchParams(location.search);
@@ -19,7 +34,7 @@
   var SURFACE = '#18191c';
   var SURFACE_2 = '#212226';
   var ACCENT = '#DC2626'; // kolor aplikacji tam, gdzie nie ma koloru auta
-  var DATE_WARN_DAYS = 30;
+  var DATE_WARN_DAYS = REM.DATE_WARN_DAYS;
 
   var STATUSES = [
     { id: 'pilne', label: 'do kupienia i montażu z pośpiechem', color: '#FF0000' },
@@ -51,6 +66,20 @@
     ['Inter Cars – filtry do Dacii Duster 1.0 TCe LPG', 'https://intercars.pl/oferta/filtry-6100000&type=dacia-duster-hm-1-0-tce-lpg-hmm6-hmmt-4491141720151919'],
     ['Autodoc Club – instrukcje i co ile wymieniać', 'https://club.autodoc.pl/manuals']
   ];
+  // ściąga dla nowego dziennika (ogólna, bez konkretnych aut)
+  var GUIDE_NEW = [
+    ['Olej silnikowy i filtr oleju', '15 000 km albo co rok'],
+    ['Filtr powietrza', '15 000–30 000 km'],
+    ['Filtr kabinowy', '15 000 km albo co rok'],
+    ['Filtr paliwa', '30 000–60 000 km'],
+    ['Klocki hamulcowe', '30 000–60 000 km (najpierw sprawdzić zużycie)'],
+    ['Tarcze hamulcowe', '40 000–70 000 km (najpierw sprawdzić zużycie)'],
+    ['Rozrząd', 'według instrukcji pojazdu'],
+    ['Płyn hamulcowy', 'co 2 lata']
+  ];
+  var CODE_MINUTES = { device: 10, invite: 24 * 60, reset: 24 * 60 };
+  var MIN_PASS = 6;
+  var BACKUP_DAYS = 30;
 
   /* ------------------------------------------------------------------ ikony */
   var ICONS = {
@@ -69,7 +98,19 @@
     trash: '<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/>',
     shield: '<path d="M12 2.5l8 3v6c0 5-3.4 8.6-8 10-4.6-1.4-8-5-8-10v-6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
     clip: '<rect x="4.5" y="4" width="15" height="17.5" rx="2.5"/><path d="M9 4V2.5h6V4M8.5 13l2.5 2.5 4.5-5"/>',
-    cart: '<path d="M2 3h3l2.6 12h11L21 7H6"/><circle cx="9" cy="19.5" r="1.4"/><circle cx="17" cy="19.5" r="1.4"/>'
+    cart: '<path d="M2 3h3l2.6 12h11L21 7H6"/><circle cx="9" cy="19.5" r="1.4"/><circle cx="17" cy="19.5" r="1.4"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
+    users: '<circle cx="9" cy="8" r="3.6"/><path d="M2 20.5c0-3.9 3.1-6.2 7-6.2s7 2.3 7 6.2"/><path d="M15.5 4.7a3.6 3.6 0 0 1 0 6.6M18 14.8c2.4.8 4 2.7 4 5.7"/>',
+    qr: '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3z"/><path d="M14 14h3v3h-3zM21 14v.01M17.5 21H14M21 17.5V21h-.01"/>',
+    camera: '<path d="M22 18.5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2h3.5l1.7-3h5.6l1.7 3H20a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+    phone: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18.5h2"/>',
+    mail: '<rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="M3 7l9 6 9-6"/>',
+    sms: '<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 8.5h8M8 12h5"/>',
+    key: '<circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2L20.5 3M16.5 7l3 3"/>',
+    link: '<path d="M10 13.5a4.5 4.5 0 0 0 6.8.5l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.6 1.7"/><path d="M14 10.5a4.5 4.5 0 0 0-6.8-.5l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.6-1.7"/>',
+    out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+    eye: '<path d="M1.5 12S5.5 4.5 12 4.5 22.5 12 22.5 12 18.5 19.5 12 19.5 1.5 12 1.5 12z"/><circle cx="12" cy="12" r="3"/>',
+    next: '<path d="M9 6l6 6-6 6"/>'
   };
   function icon(n) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[n] + '</svg>';
@@ -93,26 +134,15 @@
   function isoOf(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   function todayISO() { return isoOf(new Date()); }
   function nowISO() { return new Date().toISOString(); }
-  function isFullDate(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
-  function parseISO(s) { var p = s.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
-  function daysUntil(iso) { return Math.round((parseISO(iso) - parseISO(todayISO())) / 86400000); }
+  // liczenie terminów jest w reminders.js (wspólne z zadaniem, które wysyła e-maile)
+  var isFullDate = REM.isFullDate, parseISO = REM.parseISO, fmtNum = REM.fmtNum, fmtDate = REM.fmtDate, plural = REM.plural, summarize = REM.summarize;
+  function daysUntil(iso) { return REM.daysBetween(todayISO(), iso); }
   function addMonths(iso, n) {
     var d = parseISO(iso), day = d.getDate();
     d.setDate(1); d.setMonth(d.getMonth() + n);
     var last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
     d.setDate(Math.min(day, last));
     return isoOf(d);
-  }
-  function fmtNum(n) {
-    if (n == null || n === '' || isNaN(n)) return '—';
-    return Number(n).toLocaleString('pl-PL', { maximumFractionDigits: 1 });
-  }
-  function fmtDate(s) {
-    if (!s) return '—';
-    if (/^\d{4}$/.test(s)) return s;
-    if (/^\d{4}-\d{2}$/.test(s)) return s.slice(5) + '.' + s.slice(0, 4);
-    if (!isFullDate(s)) return s;
-    return s.slice(8, 10) + '.' + s.slice(5, 7) + '.' + s.slice(0, 4);
   }
   function fmtDateTime(iso) {
     if (!iso) return '—';
@@ -126,23 +156,9 @@
     var n = Number(s);
     return isFinite(n) ? n : NaN;
   }
-  function plural(n, one, few, many) {
-    n = Math.abs(n);
-    if (n === 1) return one;
-    var d = n % 10, t = n % 100;
-    return (d >= 2 && d <= 4 && (t < 12 || t > 14)) ? few : many;
-  }
-  function daysText(days) {
-    if (days < 0) return 'termin minął ' + (-days) + ' ' + plural(-days, 'dzień', 'dni', 'dni') + ' temu';
-    if (days === 0) return 'termin dziś';
-    if (days === 1) return 'termin jutro';
-    return 'za ' + days + ' ' + plural(days, 'dzień', 'dni', 'dni');
-  }
-  function summarize(s, n) {
-    s = String(s || '').replace(/\s+/g, ' ').trim();
-    n = n || 70;
-    return s.length > n ? s.slice(0, n - 1).replace(/[ ,;:]+$/, '') + '…' : s;
-  }
+  function dayOf(iso) { return iso ? fmtDate(isoOf(new Date(iso))) : '—'; } // dzień według zegara tego urządzenia
+  function one(list, id) { return list.filter(function (x) { return x.id === id; })[0] || null; }
+  function patch(obj, op) { if (obj) { Object.keys(op.fields).forEach(function (k) { obj[k] = clone(op.fields[k]); }); obj.updatedAt = op.at; } }
 
   /* ------------------------------------------------------------------ kolory pojazdów */
   function normHex(c) {
@@ -185,16 +201,18 @@
   function isWide() { return mq('(min-width: 1024px)'); } // dwie kolumny
 
   /* ------------------------------------------------------------------ pamięć lokalna */
+  var dead = false;     // urządzenie właśnie odłączone – nic już nie zapisujemy
+  var dropping = false; // trwa odłączanie na życzenie
   var store = {
     get: function (k, def) {
       try { var v = localStorage.getItem(NS + k); return v == null ? def : JSON.parse(v); } catch (e) { return def; }
     },
-    set: function (k, v) { try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch (e) { console.warn(e); } },
+    set: function (k, v) { if (dead) return; try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch (e) { console.warn(e); } },
     del: function (k) { try { localStorage.removeItem(NS + k); } catch (e) { /* */ } }
   };
 
   var S = {
-    cfg: store.get('cfg', null) || { token: '', repo: DEFAULT_REPO, who: '' },
+    cfg: store.get('cfg', null) || { token: '', repo: '', who: '' },
     base: store.get('base', null),
     sha: store.get('sha', null),
     pending: store.get('pending', []),
@@ -223,6 +241,8 @@
     d.entries = d.entries || [];
     d.tasks = d.tasks || [];
     d.users = d.users || [];
+    d.devices = d.devices || []; // połączone urządzenia
+    d.pairs = d.pairs || [];     // wydane kody (bez samych kodów)
     return d;
   }
   // Ściąga jest wspólna dla całego dziennika. Identyfikatory listy startowej są stałe, żeby dwie osoby,
@@ -249,7 +269,7 @@
   }
   function data() { if (!S.view) recompute(); return S.view; }
   function dataReady() { return !!(S.base || S.missing || S.pending.length); }
-  // wszystkie pojazdy w dzienniku (do wyboru „moich pojazdów”)
+  // wszystkie pojazdy w dzienniku (do przydzielania przez serwis)
   function allVehicles() {
     return data().vehicles.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name, 'pl'); });
   }
@@ -276,9 +296,6 @@
     var n = (u.vehicles || []).filter(function (id) { return findVehicle(id); }).length;
     return n + ' ' + plural(n, 'pojazd', 'pojazdy', 'pojazdów');
   }
-  // usuwać osoby może tylko konto „Kacpo Serwis” (imiona są unikalne – drugiej osoby o tym imieniu nie da się zapisać)
-  var ADMIN_NAME = 'kacpo serwis';
-  function isAdmin(u) { return !!u && normName(u.name) === ADMIN_NAME; }
 
   /* ------------------------------------------------------------------ operacje (scalane z danymi z serwera) */
   function upsert(list, obj) {
@@ -295,8 +312,26 @@
         if (Array.isArray(nd.guide)) d.guide = nd.guide; // tak samo ściąga
         if (Array.isArray(nd.guideLinks)) d.guideLinks = nd.guideLinks;
         break;
-      case 'user.put': upsert(d.users, op.user); break;
-      case 'user.del': d.users = d.users.filter(function (x) { return x.id !== op.id; }); break;
+      case 'user.put':
+        v = one(d.users, op.user.id);
+        upsert(d.users, op.user);
+        // wersja 1.6 nie zna haseł – zapis z niej nie może skasować hasła
+        if (v && v.auth && !op.user.auth) one(d.users, op.user.id).auth = v.auth;
+        break;
+      case 'user.patch': patch(one(d.users, op.id), op); break;
+      case 'user.del':
+        d.users = d.users.filter(function (x) { return x.id !== op.id; });
+        d.devices.forEach(function (x) { if (x.uid === op.id) x.off = true; });
+        break;
+      case 'pair.put':
+        var old = new Date(new Date(op.at).getTime() - 7 * 86400000).toISOString();
+        d.pairs = d.pairs.filter(function (p) { return p.exp > old; }); // stare kody znikają same
+        upsert(d.pairs, op.pair);
+        break;
+      case 'pair.use': v = one(d.pairs, op.id); if (v) { v.used = op.at; v.dev = op.dev; } break;
+      case 'device.put': upsert(d.devices, op.device); break;
+      case 'device.off': v = one(d.devices, op.id); if (v) v.off = true; break;
+      case 'device.del': d.devices = d.devices.filter(function (x) { return x.id !== op.id; }); break;
       case 'user.own':
         var ou = d.users.filter(function (x) { return x.id === op.id; })[0];
         if (ou) { ou.vehicles = ou.vehicles || []; if (ou.vehicles.indexOf(op.vehicleId) < 0) ou.vehicles.push(op.vehicleId); }
@@ -315,8 +350,7 @@
       case 'link.del': d.guideLinks = guideLinks(d).filter(function (x) { return x.id !== op.id; }); break;
       case 'vehicle.add': upsert(d.vehicles, op.vehicle); break;
       case 'vehicle.patch':
-        v = d.vehicles.filter(function (x) { return x.id === op.id; })[0];
-        if (v) { Object.keys(op.fields).forEach(function (k) { v[k] = clone(op.fields[k]); }); v.updatedAt = op.at; }
+        patch(one(d.vehicles, op.id), op);
         break;
       case 'vehicle.del':
         d.vehicles = d.vehicles.filter(function (x) { return x.id !== op.id; });
@@ -346,16 +380,21 @@
       case 'vehicle.patch': return 'dane pojazdu: ' + vname(op.id);
       case 'vehicle.del': return 'usunięto pojazd';
       case 'mileage': return 'przebieg ' + fmtNum(op.value) + ' (' + vname(op.id) + ')';
-      case 'user.put': return 'moje pojazdy: ' + (op.user.serwis ? 'serwis (wszystkie)' : (op.user.vehicles || []).length + ' poj.');
+      case 'user.put': return 'konto: ' + op.user.name + ', ' + (op.user.serwis ? 'serwis (wszystkie pojazdy)' : (op.user.vehicles || []).length + ' poj.');
+      case 'user.patch': return op.fields.auth ? 'nowe hasło do konta' : 'zmiana konta: ' + ((one(d.users, op.id) || {}).name || '');
       case 'user.own': return 'mój pojazd: ' + vname(op.vehicleId);
-      case 'user.del': return 'usunięto osobę: ' + (op.name || '');
+      case 'user.del': return 'usunięto konto: ' + (op.name || '');
+      case 'pair.put': return op.pair.kind === 'invite' ? 'zaproszenie do dziennika' : op.pair.kind === 'reset' ? 'kod do nowego hasła' : 'kod do łączenia urządzenia';
+      case 'pair.use': return 'użyto kodu';
+      case 'device.put': return 'połączono urządzenie: ' + op.device.name;
+      case 'device.off': case 'device.del': return 'odłączono urządzenie' + (op.name ? ': ' + op.name : '');
     }
     return op.t;
   }
   // którego pojazdu dotyczy zmiana – żeby komunikat „Nowa zmiana” dostały tylko osoby, które go widzą
   // ('' = nie dotyczy pojazdu, '?' = nie wiadomo)
   function opRef(op) {
-    var d = data(), one = function (list, id) { return list.filter(function (x) { return x.id === id; })[0]; }, x;
+    var d = data(), x;
     switch (op.t) {
       case 'entry.put': return op.entry.vehicleId;
       case 'task.put': return op.task.vehicleId;
@@ -363,13 +402,51 @@
       case 'task.del': x = one(d.tasks, op.id); return x ? x.vehicleId : '?';
       case 'vehicle.add': return op.vehicle.id;
       case 'vehicle.patch': case 'vehicle.del': case 'mileage': return op.id;
-      case 'user.put': case 'user.own': case 'user.del': return '';
+      case 'user.put': case 'user.patch': case 'user.own': case 'user.del': return '';
+      case 'pair.put': case 'pair.use': case 'device.put': case 'device.off': case 'device.del': return '';
       case 'guide.put': case 'guide.del': case 'link.put': case 'link.del': return '';
     }
     return '?';
   }
+  /* ---------- uprawnienia
+     Serwis może wszystko. Pozostałe osoby: tylko swoje pojazdy i swoje konto, bez zmiany roli i listy pojazdów. */
+  function anySerwis() { return data().users.some(function (u) { return u.serwis; }); }
+  function lastSerwis(id) {
+    var s = data().users.filter(function (u) { return u.serwis; });
+    return s.length === 1 && s[0].id === id;
+  }
+  function allowed(op, all) {
+    var d = data(), me = currentUser(), x;
+    if (op.t === 'user.put' && !d.users.length) return true; // pierwsze konto w dzienniku
+    if (!me) return false;
+    if (op.t === 'user.del' && lastSerwis(op.id) && d.users.length > 1) return false;
+    if (op.t === 'user.patch' && op.fields.serwis === false && lastSerwis(op.id)) return false;
+    if (me.serwis) return true;
+    switch (op.t) {
+      case 'user.patch':
+        return op.id === me.id && Object.keys(op.fields).every(function (k) {
+          return k === 'name' || k === 'auth' || (k === 'serwis' && !anySerwis());
+        });
+      case 'user.del': return op.id === me.id;
+      case 'user.own':
+        return op.id === me.id && all.some(function (o) { return o.t === 'vehicle.add' && o.vehicle.id === op.vehicleId; });
+      case 'vehicle.add': return !findVehicle(op.vehicle.id);
+      case 'vehicle.del': case 'replace': case 'user.put': return false;
+      case 'pair.put': return op.pair.kind === 'device' && op.pair.uid === me.id;
+      case 'pair.use': x = one(d.pairs, op.id); return !!x && x.uid === me.id;
+      case 'device.put': return op.device.id === DEVICE && op.device.uid === me.id;
+      case 'device.off': case 'device.del': x = one(d.devices, op.id); return !!x && x.uid === me.id;
+      case 'guide.put': case 'guide.del': case 'link.put': case 'link.del': return true;
+    }
+    x = opRef(op);
+    return x !== '?' && canSeeId(x);
+  }
   function commit(ops) {
     if (!Array.isArray(ops)) ops = [ops];
+    if (!ops.every(function (op) { return allowed(op, ops); })) {
+      toast('Twoje konto nie ma do tego uprawnień.', 5000);
+      throw new Error('brak uprawnień: ' + ops.map(function (o) { return o.t; }).join(', '));
+    }
     var at = nowISO();
     ops.forEach(function (op) { op.at = at; op.by = who(); op.ref = opRef(op); S.pending.push(op); });
     persist();
@@ -394,29 +471,31 @@
     return new TextDecoder().decode(bytes);
   }
 
+  // cfg: null = połączenie tego urządzenia; probe() podstawia tu inne, żeby sprawdzić klucz lub kod
   var GitHubBackend = {
+    cfg: null,
     req: function (url, opts) {
       opts = opts || {};
       var headers = {
         'Accept': 'application/vnd.github+json',
-        'Authorization': 'Bearer ' + S.cfg.token.trim()
+        'Authorization': 'Bearer ' + (this.cfg || S.cfg).token.trim()
       };
       Object.keys(opts.headers || {}).forEach(function (k) { headers[k] = opts.headers[k]; });
       return fetch(url, { method: opts.method || 'GET', headers: headers, body: opts.body, cache: 'no-store' })
         .catch(function (err) { var e = new Error('Brak połączenia z internetem'); e.offline = true; e.cause = err; throw e; });
     },
     url: function () {
-      return 'https://api.github.com/repos/' + S.cfg.repo.trim() + '/contents/' + DATA_PATH;
+      return 'https://api.github.com/repos/' + (this.cfg || S.cfg).repo.trim() + '/contents/' + DATA_PATH;
     },
     get: function () {
       var self = this, h = {};
       // zapytanie warunkowe: gdy plik się nie zmienił, GitHub odpowiada 304 i nie liczy tego do limitu zapytań
-      if (etag.tag && etag.sha && etag.sha === S.sha) h['If-None-Match'] = etag.tag;
+      if (!self.cfg && etag.tag && etag.sha && etag.sha === S.sha) h['If-None-Match'] = etag.tag;
       return self.req(self.url(), { headers: h }).then(function (r) {
         if (r.status === 304) return { unchanged: true };
         if (r.status === 404) {
           // brak pliku czy brak repozytorium?
-          return self.req('https://api.github.com/repos/' + S.cfg.repo.trim()).then(function (r2) {
+          return self.req('https://api.github.com/repos/' + (self.cfg || S.cfg).repo.trim()).then(function (r2) {
             if (!r2.ok) return toErr(r2).then(function (e) { throw e; });
             return { missing: true };
           });
@@ -424,7 +503,7 @@
         if (!r.ok) return toErr(r).then(function (e) { throw e; });
         var tag = r.headers.get('ETag');
         return r.json().then(function (j) {
-          etag = { tag: tag, sha: j.sha };
+          if (!self.cfg) etag = { tag: tag, sha: j.sha };
           if (j.content) return { data: JSON.parse(b64decode(j.content)), sha: j.sha };
           return self.req(j.git_url).then(function (rb) {
             if (!rb.ok) return toErr(rb).then(function (e) { throw e; });
@@ -469,8 +548,16 @@
     }
   };
 
+  // Dziennik założony na tym urządzeniu: nic nie wychodzi do internetu, zmiany od razu trafiają do kopii w pamięci.
+  var DeviceBackend = {
+    get: function () { return Promise.resolve({ unchanged: true }); },
+    put: function () { return Promise.resolve({ sha: 'lokalny' }); }
+  };
+  function isLocal() { return S.cfg.mode === 'local'; }
+
   function backend() {
     if (TEST_SEED) return LocalBackend;
+    if (isLocal()) return DeviceBackend;
     if (S.cfg.token && S.cfg.repo) return GitHubBackend;
     return null;
   }
@@ -571,71 +658,65 @@
       if (changed || S.status !== before) render();
       if (incoming) { toast('Nowa zmiana – ' + incoming, 5000); incoming = null; }
       maybeNotify();
+      if (!dropping) afterSync();
       if (syncAgain) { syncAgain = false; sync(); }
     });
   }
-  function errorText(err) {
+  // po każdej udanej synchronizacji: czy to urządzenie nadal ma dostęp, czy hasło konta jest na miejscu
+  function afterSync() {
+    if (isLocal() || S.status !== 'ok' || dead) return;
+    var dev = one(data().devices, DEVICE), me = currentUser();
+    if (dev && dev.off) { wipe('To urządzenie zostało odłączone od dziennika.'); return; }
+    if (!me) return;
+    var ops = [];
+    if (me.auth) {
+      if (!S.cfg.auth || S.cfg.auth.hash !== me.auth.hash) { S.cfg.auth = clone(me.auth); saveCfg(); }
+    } else if (S.cfg.auth) ops.push({ t: 'user.patch', id: me.id, fields: { auth: clone(S.cfg.auth) } }); // skasowane przez starą wersję aplikacji
+    if (!dev || dev.uid !== me.id) ops.push(deviceOp(me.id));
+    if (ops.length) commit(ops);
+    var cw = S.codeWatch, p = cw && one(data().pairs, cw.id);
+    if (p && p.used) { S.codeWatch = null; cw.done(); }
+    if (!me.auth && !S.cfg.auth && !store.get('pwAsk', false) && !stack.length && parseRoute().name === 'home') {
+      store.set('pwAsk', true);
+      openPassword(true);
+    }
+  }
+  function idle() { return syncing ? sleep(120).then(idle) : Promise.resolve(); }
+  // wysyła wszystko, co czeka; błąd, gdy się nie udało
+  function flush() {
+    clearTimeout(syncTimer);
+    return idle().then(function () { return S.pending.length ? sync({ pull: false }) : null; }).then(function () {
+      if (S.pending.length) throw S.error || new Error('Nie udało się zapisać zmian.');
+    });
+  }
+  function deviceName() {
+    var ua = navigator.userAgent || '';
+    var sys = /iPhone/.test(ua) ? 'iPhone' : platform() === 'ios' ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'Urządzenie';
+    var web = /Edg/.test(ua) ? 'Edge' : /OPR/.test(ua) ? 'Opera' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : '';
+    return sys + (web ? ', ' + web : '');
+  }
+  function deviceOp(userId) { return { t: 'device.put', device: { id: DEVICE, uid: userId, name: deviceName(), at: nowISO() } }; }
+  // usuwa z urządzenia klucz i kopię danych i otwiera aplikację od nowa
+  function wipe(msg) {
+    if (dead) return;
+    ['cfg', 'base', 'sha', 'pending', 'lastSync', 'notified', 'device', 'pwAsk', 'backup', 'tries'].forEach(store.del);
+    if (msg) store.set('bye', msg);
+    dead = true; // nic już nie zapisujemy
+    try { history.replaceState(null, '', '#/'); } catch (e) { /* */ }
+    location.reload();
+  }
+  function errorText(err, repo) {
     if (!err) return '';
-    if (err.offline) return 'Brak internetu – zmiany zapiszą się same, gdy wróci połączenie.';
-    if (err.status === 401) return 'Klucz dostępu jest nieprawidłowy albo wygasł.' + (S.cfg.token ? ' Wpisz nowy w Ustawieniach.' : '');
+    if (err.offline) return repo ? 'Brak połączenia z internetem.' : 'Brak internetu – zmiany zapiszą się same, gdy wróci połączenie.';
+    if (err.status === 401) return repo ? 'Klucz jest nieprawidłowy albo wygasł.' : 'Klucz do dziennika wygasł albo został usunięty. Poproś serwis o nowy kod albo wpisz nowy klucz w Ustawieniach.';
     if (err.status === 403) return 'Klucz nie ma uprawnień do zapisu (potrzebne: Contents – Read and write) albo GitHub chwilowo ogranicza ruch.';
-    if (err.status === 404) return 'Nie znaleziono repozytorium z danymi („' + S.cfg.repo + '”) albo klucz nie ma do niego dostępu.';
+    if (err.status === 404) return 'Nie znaleziono dziennika „' + (repo || S.cfg.repo) + '” albo klucz nie ma do niego dostępu.';
     return 'Błąd synchronizacji: ' + (err.message || err);
   }
 
   /* ------------------------------------------------------------------ przypomnienia */
-  function unitOf(v) { return v.unit === 'mth' ? 'mth' : 'km'; }
-  var RANK = { overdue: 3, soon: 2, ok: 1 };
-  function worse(a, b) { return (RANK[a] || 0) >= (RANK[b] || 0) ? a : b; }
-  function dateLevel(iso) { var d = daysUntil(iso); return d < 0 ? 'overdue' : d <= DATE_WARN_DAYS ? 'soon' : 'ok'; }
-  function warnFor(v) { return v.warn != null && v.warn !== '' ? Number(v.warn) : (v.unit === 'mth' ? 10 : 1500); }
-
-  function remindersFor(v) {
-    var d = data(), out = [], u = unitOf(v);
-    var cur = v.mileage && v.mileage.value != null && v.unit !== 'none' ? Number(v.mileage.value) : null;
-    d.entries.forEach(function (e) {
-      if (e.vehicleId !== v.id || !e.next || e.next.done) return;
-      if (e.next.km == null && !e.next.date) return;
-      var r = { kind: 'service', v: v, entry: e, title: 'Serwis: ' + (e.next.note || summarize(e.work, 44)), parts: [], level: 'ok' };
-      if (e.next.km != null) {
-        var due = Number(e.next.km);
-        if (cur != null) {
-          var left = due - cur;
-          var lv = left <= 0 ? 'overdue' : left <= warnFor(v) ? 'soon' : 'ok';
-          r.parts.push({ type: 'km', level: lv, due: fmtNum(due) + ' ' + u,
-            text: left <= 0 ? 'przekroczono o ' + fmtNum(-left) + ' ' + u : 'zostało ' + fmtNum(left) + ' ' + u });
-          r.kmLeft = left;
-          r.level = worse(r.level, lv);
-        } else {
-          r.parts.push({ type: 'km', level: 'ok', due: fmtNum(due) + ' ' + u, text: '' });
-        }
-      }
-      if (e.next.date) {
-        var dl = dateLevel(e.next.date);
-        r.parts.push({ type: 'date', level: dl, due: fmtDate(e.next.date), text: daysText(daysUntil(e.next.date)) });
-        r.date = e.next.date;
-        r.level = worse(r.level, dl);
-      }
-      out.push(r);
-    });
-    [['insurance', 'Ubezpieczenie OC'], ['inspection', 'Badanie techniczne']].forEach(function (pair) {
-      var x = v[pair[0]];
-      if (!x || !isFullDate(x.until)) return;
-      var lv = dateLevel(x.until);
-      out.push({ kind: pair[0], v: v, title: pair[1], note: x.note, date: x.until, level: lv,
-        parts: [{ type: 'date', level: lv, due: fmtDate(x.until), text: daysText(daysUntil(x.until)) }] });
-    });
-    out.sort(function (a, b) {
-      return (RANK[b.level] - RANK[a.level]) || (sortVal(a) - sortVal(b));
-    });
-    return out;
-  }
-  function sortVal(r) {
-    var vals = [];
-    if (r.kmLeft != null) vals.push(r.kmLeft / (r.v.unit === 'mth' ? 1 : 50)); // ~50 km dziennie
-    if (r.date) vals.push(daysUntil(r.date));
-    return vals.length ? Math.min.apply(null, vals) : 1e9;
-  }
+  var unitOf = REM.unitOf, warnFor = REM.warnFor, worse = REM.worse, RANK = REM.RANK, partsText = REM.partsText;
+  function remindersFor(v) { return REM.forVehicle(v, data().entries, todayISO()); }
   function urgentTasks(v) {
     return data().tasks.filter(function (t) { return t.vehicleId === v.id && t.status === 'pilne'; });
   }
@@ -648,17 +729,9 @@
           parts: [{ type: 'task', level: 'soon', due: '', text: 'do kupienia i montażu z pośpiechem' }] });
       });
     });
-    list.sort(function (a, b) { return (RANK[b.level] - RANK[a.level]) || (sortVal(a) - sortVal(b)); });
-    return list;
+    return list.sort(REM.sorter(todayISO()));
   }
   function levelLabel(l) { return l === 'overdue' ? 'po terminie' : l === 'soon' ? 'wkrótce' : 'w porządku'; }
-  function partsText(r) {
-    return r.parts.map(function (p) {
-      if (p.type === 'km') return p.due + (p.text ? ' – ' + p.text : '');
-      if (p.type === 'date') return 'do ' + p.due + ' – ' + p.text;
-      return p.text;
-    }).join(' · ');
-  }
   var KIND_ICON = { service: 'wrench', insurance: 'shield', inspection: 'clip', task: 'cart' };
   // najpierw to, co pilne („zostało 500 km”, „termin minął…”), potem dokładny przebieg / data
   function partsHtml(r) {
@@ -686,27 +759,27 @@
       '</' + endTag + '>';
   }
 
-  /* ------------------------------------------------------------------ znaczki marek (logos.js) */
-  // Marka rozpoznawana po nazwie pojazdu; gdy marki nie ma w logos.js – brak znaczka.
+  /* ------------------------------------------------------------------ oznaczenia marek (logos.js) */
+  // Własny znaczek: skrót marki na tabliczce w kolorze auta. Marka rozpoznawana po nazwie pojazdu; nieznana – bez znaczka.
   function brandOf(v) {
     var L = window.PH_LOGOS || {};
     var name = String((v && v.name) || '').toLowerCase();
-    try { name = name.normalize('NFD').replace(/[̀-ͯ]/g, ''); } catch (e) { /* */ }
+    try { name = name.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* */ }
     for (var k in L) {
-      if (Object.prototype.hasOwnProperty.call(L, k) && new RegExp('\\b(?:' + L[k].re + ')\\b').test(name)) return L[k];
+      if (Object.prototype.hasOwnProperty.call(L, k) && L[k].s && new RegExp('\\b(?:' + L[k].re + ')\\b').test(name)) return L[k];
     }
     return null;
   }
   function brandLogo(v, cls) {
     var b = brandOf(v);
-    if (!b) return '';
-    return '<svg class="' + cls + '" viewBox="0 0 24 24" role="img" aria-label="' + esc(b.name) + '"><title>' + esc(b.name) + '</title><path d="' + esc(b.d) + '"/></svg>';
+    return b ? '<span class="bmark ' + cls + '" role="img" aria-label="' + esc(b.name) + '">' + esc(b.s) + '</span>' : '';
   }
 
   /* ------------------------------------------------------------------ widoki */
   function syncPill() {
     var st = S.status, n = S.pending.length, txt;
     if (TEST_SEED) txt = 'tryb testowy';
+    else if (isLocal()) txt = 'Na tym urządzeniu';
     else if (st === 'syncing') txt = 'Zapisuję…';
     else if (st === 'offline') txt = n ? 'Offline · ' + n : 'Offline';
     else if (st === 'error') txt = 'Błąd zapisu';
@@ -717,132 +790,579 @@
     return '<button id="sync-pill" class="sync ' + cls + '" data-act="settings" title="Synchronizacja i ustawienia"><span class="dot"></span>' + esc(txt) + '</button>';
   }
 
-  var BRAND_HEAD = '<div class="brand brand-solo">' + BRAND + '<div><div class="brand-name">Petrolheads</div><div class="brand-sub">rodzinny dziennik napraw</div></div></div>';
-  function renderSetup() {
-    return '<div class="setup">' + BRAND_HEAD +
-      installBanner() +
-      '<h1 class="ptitle">Połącz to urządzenie</h1>' +
-      '<p class="lead">Dziennik jest wspólny dla całej rodziny i synchronizuje się przez internet. Wystarczy raz wpisać klucz dostępu na każdym telefonie i komputerze.</p>' +
-      '<form id="setup-form" style="' + carVars(ACCENT) + '">' +
-      '<label class="field"><span>Klucz dostępu</span><input id="s-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" required></label>' +
-      '<details><summary>Zaawansowane</summary>' +
-      '<label class="field"><span>Repozytorium z danymi</span><input id="s-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo || DEFAULT_REPO) + '"></label></details>' +
-      '<div id="s-err" class="notice err hidden" role="alert"></div>' +
-      '<button class="btn btn-car btn-lg btn-block" type="submit">Połącz</button>' +
-      '</form>' +
-      '<p class="hint gap-top">Klucz dostępu dostaniesz od osoby, która założyła dziennik. Daje on dostęp tylko do danych dziennika.</p>' +
-      '</div>';
+  var BRAND_HEAD = '<div class="brand brand-solo">' + BRAND + '<div><div class="brand-name">Petrolheads</div><div class="brand-sub">dziennik napraw</div></div></div>';
+  // Ekran z formularzem. data-hold: dopóki to ten sam ekran, synchronizacja w tle go nie przerysowuje, więc wpisany tekst nie znika.
+  function page(key, title, lead, body, back) {
+    return '<div class="setup" data-hold="' + esc(key) + '" style="' + carVars(ACCENT) + '">' +
+      (back ? pageHead(title, back) : BRAND_HEAD + '<h1 class="ptitle">' + esc(title) + '</h1>') +
+      (lead ? '<p class="lead">' + lead + '</p>' : '') + body + '</div>';
+  }
+  function pageHead(title, back) {
+    return '<div class="pagehead"><a class="plain-back" href="' + back + '" aria-label="Wróć">' + icon('back') + '</a><h1>' + esc(title) + '</h1></div>';
+  }
+  function choice(href, ico, title, sub) {
+    return '<a class="upick" href="' + href + '"><span class="uav serwis">' + icon(ico) + '</span><span class="upick-body"><span class="upick-name">' + title + '</span>' +
+      '<span class="upick-sub">' + sub + '</span></span><span class="upick-go">' + icon('next') + '</span></a>';
+  }
+  function passField(id, label, auto, hint) {
+    return '<label class="field"><span>' + label + '</span><div class="inline"><input id="' + id + '" type="password" autocomplete="' + auto + '" autocapitalize="off" spellcheck="false">' +
+      '<button type="button" class="btn" data-act="pass-eye" data-id="' + id + '" aria-label="Pokaż hasło" aria-pressed="false">' + icon('eye') + '</button></div>' +
+      (hint ? '<div class="hint">' + hint + '</div>' : '') + '</label>';
+  }
+  var NEW_PASS_HINT = 'Co najmniej ' + MIN_PASS + ' znaków. Zapisz je w bezpiecznym miejscu, bo nikt nie może go odczytać.';
+  function formEnd(label, ico) {
+    return '<div class="notice err hidden form-err" role="alert"></div><button class="btn btn-car btn-lg btn-block" type="submit">' + icon(ico || 'check') + label + '</button>';
+  }
+  function fail(form, msg, focusId) {
+    var e = form.querySelector('.form-err');
+    e.textContent = msg; e.classList.remove('hidden');
+    var f = focusId && document.getElementById(focusId);
+    if (f) f.focus();
+  }
+  // blokuje przycisk na czas liczenia / łączenia; zwraca funkcję, która go przywraca
+  function busy(form, label) {
+    var b = form.querySelector('button[type="submit"]'), was = b.innerHTML, e = form.querySelector('.form-err');
+    b.disabled = true; b.textContent = label;
+    if (e) e.classList.add('hidden');
+    return function () { b.disabled = false; b.innerHTML = was; };
+  }
+  // przejście na inny ekran od razu (zmiana location.hash działa z opóźnieniem i zamknęłaby okno otwarte tuż po niej)
+  function go(hash) {
+    if (location.hash !== hash) try { history.pushState(null, '', hash); } catch (e) { location.hash = hash; }
+    onRoute();
+    window.scrollTo(0, 0);
   }
 
-  /* ---------- osoba na tym urządzeniu i jej pojazdy */
-  // S.pf – stan ekranu wyboru: { step: 'who' | 'cars', name, draft: {id, name, vehicles, serwis, isNew}, from }
+  /* ---------- start: aplikacja jeszcze bez dziennika */
+  function renderStart(r) {
+    if (r.name === 'new') {
+      return page('nowy', 'Nowy dziennik', 'Dziennik będzie zapisany <b>tylko na tym urządzeniu</b>. Kopię do pliku zrobisz w Ustawieniach.',
+        '<form id="new-form" novalidate><label class="field"><span>Twoje imię</span><input id="n-name" autocomplete="given-name" placeholder="np. Ania"></label>' +
+        formEnd('Załóż dziennik') + '</form>', '#/');
+    }
+    if (r.name === 'key') {
+      return page('klucz', 'Zaloguj się', 'Na nowym urządzeniu najwygodniej zalogować się <b>kodem</b> z telefonu, na którym aplikacja już działa. Jeśli nie masz takiego telefonu, połącz się kluczem do dziennika.',
+        '<a class="btn btn-car btn-lg btn-block" href="#/polacz">' + icon('qr') + 'Mam kod</a>' +
+        '<form id="key-form" class="card gap-top" novalidate><h3>Klucz do dziennika</h3>' +
+        '<label class="field"><span>Dziennik (repozytorium)</span><input id="k-repo" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="nazwa-konta/nazwa-repozytorium" value="' + esc(S.cfg.repo || '') + '"></label>' +
+        '<label class="field"><span>Klucz dostępu</span><input id="k-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…">' +
+        '<div class="hint">Ma go osoba, która założyła dziennik. Po połączeniu podasz imię i hasło do konta.</div></label>' +
+        formEnd('Połącz', 'key') + '</form>', '#/');
+    }
+    return '<div class="setup" data-hold="start' + (installEvt ? '1' : '') + (store.get('installHidden', false) ? '0' : '') + '">' + BRAND_HEAD + installBanner() +
+      '<h1 class="ptitle">Zaczynamy</h1><p class="lead">Historia napraw, przeglądy i terminy Twoich pojazdów w jednym miejscu.</p>' +
+      '<div class="ulist">' +
+      choice('#/nowy', 'plus', 'Załóż nowy dziennik', 'Pusty dziennik na Twoje pojazdy') +
+      choice('#/polacz', 'qr', 'Mam kod', 'Z zaproszenia albo z innego mojego urządzenia') +
+      choice('#/klucz', 'user', 'Zaloguj się', 'Mam już konto w dzienniku') + '</div></div>';
+  }
+  function createLocal(form) {
+    var name = $('#n-name').value.trim();
+    if (!name) return fail(form, 'Wpisz imię.', 'n-name');
+    var u = { id: uid(), name: name, vehicles: [], serwis: true, createdAt: nowISO(), updatedAt: nowISO() };
+    S.cfg = { mode: 'local', token: '', repo: '', who: name, userId: u.id };
+    S.base = normalize({ schema: 1, updatedAt: nowISO(), users: [u],
+      guide: GUIDE_NEW.map(function (g, i) { return { id: 'g' + (i + 1), name: g[0], every: g[1] }; }), guideLinks: [] });
+    S.sha = 'lokalny'; S.pending = []; S.missing = false; S.status = 'ok'; S.error = null;
+    saveCfg(); persist(); recompute();
+    store.set('backup', nowISO());
+    // prosimy przeglądarkę, żeby nie kasowała danych sama, gdy brakuje miejsca
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { /* */ });
+    go('#/');
+    toast('Dziennik gotowy. Dodaj pierwszy pojazd.', 4000);
+  }
+
+  /* ---------- połączenie z dziennikiem na GitHubie */
+  // sprawdza klucz bez ruszania tego, co jest na urządzeniu; { cfg, base, sha, missing }
+  function probe(cfg) {
+    var b = Object.create(GitHubBackend);
+    b.cfg = cfg;
+    return b.get().then(function (r) { return { cfg: cfg, base: r.missing ? null : r.data, sha: r.missing ? null : r.sha, missing: !!r.missing }; });
+  }
+  function adopt(c) {
+    return idle().then(function () {
+      etag = { tag: null, sha: null };
+      S.cfg = c.cfg; S.base = c.base; S.sha = c.sha; S.missing = c.missing; S.pending = [];
+      S.status = 'ok'; S.error = null; lastPull = Date.now();
+      S.lastSync = nowISO(); store.set('lastSync', S.lastSync);
+      saveCfg(); persist(); recompute();
+    });
+  }
+  // zanim urządzenie przejdzie do innego dziennika albo konta
+  function confirmSwitch(repo) {
+    if (!backend() || TEST_SEED) return true;
+    if (isLocal()) return !data().vehicles.length || confirm('Na tym urządzeniu jest dziennik zapisany tylko tutaj. Po połączeniu zniknie z tego urządzenia.\n\nJeśli jest potrzebny, najpierw pobierz kopię w Ustawieniach. Połączyć teraz?');
+    if (S.pending.length && !confirm('Uwaga: ' + S.pending.length + ' zmian nie zostało jeszcze wysłanych i przepadną. Połączyć mimo to?')) return false;
+    var me = currentUser();
+    if (repo !== S.cfg.repo) return confirm('To urządzenie jest połączone z innym dziennikiem. Przełączyć je?');
+    return !me || confirm('Jesteś teraz na koncie „' + me.name + '”. Przełączyć to urządzenie na konto z kodu?');
+  }
+  function connectKey(form) {
+    var repo = $('#k-repo').value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, ''), tok = $('#k-token').value.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return fail(form, 'Wpisz nazwę dziennika w postaci: nazwa-konta/nazwa-repozytorium.', 'k-repo');
+    if (!tok) return fail(form, 'Wpisz klucz dostępu.', 'k-token');
+    if (!confirmSwitch(repo)) return;
+    var back = busy(form, 'Łączę…');
+    var cfg = { mode: 'github', token: tok, repo: repo, who: '', userId: '', byKey: true };
+    probe(cfg).then(adopt).then(function () {
+      go('#/');
+      toast('Połączono ✓');
+    }).catch(function (err) { back(); fail(form, errorText(err, repo), 'k-token'); });
+  }
+
+  /* ---------- logowanie na konto */
+  // wejście na konto na tym urządzeniu
+  function enter(u, msg) {
+    S.cfg.userId = u.id; S.cfg.who = u.name; S.cfg.auth = clone(u.auth) || null;
+    delete S.cfg.byKey;
+    saveCfg(); store.del('tries');
+    S.join = null;
+    recompute();
+    go('#/');
+    toast(msg || 'Cześć, ' + u.name + '!');
+    afterSync();
+    maybeNotify();
+  }
+  function renderLogin() {
+    var users = data().users;
+    if (!K.ok) return page('stara', 'Nie da się zalogować', 'Ta przeglądarka nie obsługuje bezpiecznego logowania. Otwórz aplikację w nowszej przeglądarce, pod adresem zaczynającym się od https.', '');
+    if (!users.length) {
+      return page('pierwsze', 'Załóż konto', 'W tym dzienniku nie ma jeszcze kont. Pierwsze konto dostaje rolę <b>serwis</b>: widzi wszystkie pojazdy i zaprasza kolejne osoby.',
+        '<form id="first-form" novalidate><label class="field"><span>Imię</span><input id="f-name" autocomplete="username" placeholder="np. Ania"></label>' +
+        passField('f-pass', 'Hasło', 'new-password', NEW_PASS_HINT) + formEnd('Załóż konto') + '</form>');
+    }
+    var gone = S.cfg.userId;
+    return page('logowanie' + (gone ? '-usuniete' : ''), 'Zaloguj się', 'Podaj imię i hasło do swojego konta w tym dzienniku.',
+      (gone ? '<div class="notice"><p>Konto ' + (S.cfg.who ? '„' + esc(S.cfg.who) + '” ' : '') + 'zostało usunięte z dziennika.</p></div>' : '') +
+      '<form id="login-form" novalidate><label class="field"><span>Imię</span><input id="l-name" autocomplete="username" autocapitalize="words"></label>' +
+      passField('l-pass', 'Hasło', 'current-password') + formEnd('Zaloguj się', 'user') + '</form>' +
+      '<div class="ulist gap-top">' + choice('#/polacz', 'qr', 'Mam kod', 'Z zaproszenia, z innego urządzenia albo do nowego hasła') + '</div>' +
+      (S.cfg.byKey ? '<details><summary>Nie mam hasła</summary><form id="rescue-form" class="card" novalidate>' +
+        '<p class="small muted">To urządzenie zostało połączone kluczem do dziennika, więc możesz ustawić nowe hasło do konta.</p>' +
+        '<label class="field gap-top"><span>Konto</span><select id="r-user"><option value="">Wybierz…</option>' + sortedUsers().map(function (u) {
+          return '<option value="' + esc(u.id) + '">' + esc(u.name) + (u.serwis ? ' (serwis)' : '') + '</option>';
+        }).join('') + '</select></label>' + passField('r-pass', 'Nowe hasło', 'new-password', NEW_PASS_HINT) + formEnd('Ustaw hasło i wejdź', 'key') + '</form></details>'
+        : '<p class="hint">Nie pamiętasz hasła albo konto jeszcze go nie ma? Poproś osobę z rolą serwis o kod i wybierz „Mam kod”.</p>') +
+      '<div class="actions"><button type="button" class="btn btn-ghost btn-block" data-act="unlink">Odłącz to urządzenie od dziennika</button></div>');
+  }
+  function sortedUsers() { return data().users.slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'pl'); }); }
+  function firstAccount(form) {
+    var name = $('#f-name').value.trim(), pass = $('#f-pass').value;
+    if (!name) return fail(form, 'Wpisz imię.', 'f-name');
+    if (pass.length < MIN_PASS) return fail(form, 'Hasło musi mieć co najmniej ' + MIN_PASS + ' znaków.', 'f-pass');
+    var back = busy(form, 'Zakładam konto…');
+    K.hash(pass).then(function (auth) {
+      if (data().users.length) { render(true); return; } // ktoś był szybszy
+      var u = { id: uid(), name: name, vehicles: [], serwis: true, auth: auth, createdAt: nowISO(), updatedAt: nowISO() };
+      commit({ t: 'user.put', user: u });
+      enter(u);
+    }).catch(function (e) { back(); fail(form, 'Nie udało się założyć konta: ' + e.message); });
+  }
+  // po 5 złych próbach trzeba odczekać pół minuty
+  function lockLeft() { var t = store.get('tries', null); return t && t.n >= 5 ? Math.ceil((t.at + 30000 - Date.now()) / 1000) : 0; }
+  function doLogin(form) {
+    var name = $('#l-name').value.trim(), pass = $('#l-pass').value;
+    if (!name) return fail(form, 'Wpisz imię.', 'l-name');
+    if (!pass) return fail(form, 'Wpisz hasło.', 'l-pass');
+    if (lockLeft() > 0) return fail(form, 'Za dużo prób. Spróbuj ponownie za ' + lockLeft() + ' s.');
+    var back = busy(form, 'Sprawdzam…');
+    (navigator.onLine === false ? Promise.resolve() : idle().then(function () { return sync(); })).then(function () {
+      var u = userByName(name);
+      return K.check(pass, u && u.auth).then(function (ok) {
+        if (ok) { enter(u); return; }
+        back();
+        if (u && !u.auth) return fail(form, 'To konto nie ma jeszcze hasła. Ustaw je na urządzeniu, na którym konto już działa, albo poproś serwis o kod.');
+        var t = store.get('tries', null);
+        store.set('tries', { n: t && lockLeft() <= 0 && t.n >= 5 ? 1 : (t ? t.n : 0) + 1, at: Date.now() });
+        fail(form, 'Imię albo hasło się nie zgadza.', 'l-pass');
+      });
+    }).catch(function (e) { back(); fail(form, 'Nie udało się zalogować: ' + e.message); });
+  }
+  function rescue(form) {
+    var id = $('#r-user').value, pass = $('#r-pass').value;
+    if (!S.cfg.byKey) return;
+    if (!id) return fail(form, 'Wybierz konto.', 'r-user');
+    if (pass.length < MIN_PASS) return fail(form, 'Hasło musi mieć co najmniej ' + MIN_PASS + ' znaków.', 'r-pass');
+    var back = busy(form, 'Zapisuję…');
+    K.hash(pass).then(function (auth) {
+      var u = findUser(id);
+      if (!u) throw new Error('tego konta już nie ma');
+      S.cfg.userId = id;
+      commit({ t: 'user.patch', id: id, fields: { auth: auth } });
+      enter(findUser(id), 'Hasło ustawione ✓');
+    }).catch(function (e) { back(); fail(form, 'Nie udało się: ' + e.message); });
+  }
+  function logout() {
+    var me = currentUser();
+    if (!me) return;
+    if (!me.auth) { toast('Najpierw ustaw hasło, żeby móc się potem zalogować.', 5000); openPassword(); return; }
+    if (!confirm('Wylogować konto „' + me.name + '”? Żeby wrócić, trzeba będzie podać hasło.')) return;
+    S.cfg.userId = ''; S.cfg.who = ''; S.cfg.auth = null;
+    saveCfg();
+    go('#/');
+  }
+  function unlinkDevice() {
+    var msg = isLocal() ? 'Usunąć ten dziennik z urządzenia? Jest zapisany tylko tutaj, więc bez kopii przepadnie.'
+      : (S.pending.length ? 'Uwaga: ' + S.pending.length + ' zmian nie zostało jeszcze wysłanych i przepadną.\n' : '') +
+        'Odłączyć to urządzenie? Klucz i kopia danych znikną z tego urządzenia, a dziennik w internecie zostanie.';
+    if (!confirm(msg)) return;
+    var bye = isLocal() ? 'Dziennik usunięty z tego urządzenia.' : 'Urządzenie odłączone.';
+    var me = currentUser(), dev = one(data().devices, DEVICE);
+    if (isLocal() || !me || !dev || authBroken()) return wipe(bye);
+    commit({ t: 'device.del', id: DEVICE, name: dev.name });
+    dropping = true;
+    Promise.race([flush().catch(function () { /* bez internetu też odłączamy */ }), sleep(6000)]).then(function () { wipe(bye); });
+  }
+
+  /* ---------- „Mam kod” */
+  function renderJoin() {
+    var j = S.join, back = '#/';
+    if (!K.ok) return page('stara', 'Mam kod', 'Ta przeglądarka nie obsługuje bezpiecznych kodów. Otwórz aplikację w nowszej przeglądarce, pod adresem zaczynającym się od https.', '', back);
+    if (j && j.con) {
+      var u = one(j.con.base.users, j.pay.u) || {}, inv = j.pay.k === 'invite';
+      return page('kod-haslo', inv ? 'Witaj w dzienniku' : 'Nowe hasło', inv ? 'Sprawdź imię i ustaw swoje hasło. Będziesz go używać na kolejnych urządzeniach.' : 'Ustaw nowe hasło do konta <b>' + esc(u.name) + '</b>.',
+        '<form id="joinpass-form" novalidate>' +
+        (inv ? '<label class="field"><span>Imię</span><input id="jp-name" autocomplete="username" value="' + esc(u.name) + '"></label>' : '') +
+        passField('jp-pass', 'Hasło', 'new-password', NEW_PASS_HINT) + formEnd('Gotowe') + '</form>', back);
+    }
+    var have = j && j.blob;
+    var ios = platform() === 'ios' && !isStandalone();
+    return page('kod' + (have ? '1' : '0'), 'Mam kod', have ? 'Kod wczytany. Wpisz jeszcze hasło kodu, które widać pod kodem QR na drugim urządzeniu.' : 'Zeskanuj kod QR z drugiego urządzenia albo wklej link z zaproszenia.',
+      (ios ? '<div class="notice"><h3>Masz iPhone’a?</h3><p class="muted small">Najpierw dodaj aplikację do ekranu początkowego (Udostępnij → „Do ekranu początkowego”), otwórz ją stamtąd i dopiero tam użyj kodu. Safari i aplikacja mają osobną pamięć, a kod działa tylko raz.</p>' +
+        (have ? '<div class="actions"><button type="button" class="btn btn-sm" data-act="join-copy">' + icon('link') + 'Kopiuj link</button></div>' : '') + '</div>' : '') +
+      '<form id="join-form" novalidate>' +
+      (have ? '<div class="allgood">' + icon('check') + '<span>Kod wczytany</span></div><p><button type="button" class="linkbtn" data-act="join-reset">Użyj innego kodu</button></p>'
+        : '<button type="button" class="btn btn-lg btn-block" data-act="scan-qr">' + icon('camera') + 'Skanuj kod QR</button>' +
+          '<label class="field gap-top"><span>Albo wklej link</span><textarea id="j-link" class="ta-s" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="https://…"></textarea></label>') +
+      '<label class="field"><span>Hasło kodu</span><input id="j-code" class="code-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH" maxlength="12"></label>' +
+      formEnd('Połącz', 'link') + '</form>', back);
+  }
+  function doJoin(form) {
+    var blob = (S.join && S.join.blob) || K.blobOf(($('#j-link') || {}).value), code = K.normCode($('#j-code').value), pay, cfg;
+    if (!blob) return fail(form, 'Zeskanuj kod QR albo wklej cały link z zaproszenia.', 'j-link');
+    if (code.length !== K.CODE_LEN) return fail(form, 'Hasło kodu ma ' + K.CODE_LEN + ' znaków.', 'j-code');
+    var back = busy(form, 'Sprawdzam kod…');
+    var stop = function (m) { var e = new Error(m); e.known = true; throw e; };
+    K.open(blob, code).then(function (p) {
+      if (!p || !p.t || !p.r) stop('Hasło kodu się nie zgadza. Sprawdź je i spróbuj ponownie.');
+      if (p.e < Date.now()) stop('Ten kod już wygasł. Poproś o nowy.');
+      if (!confirmSwitch(p.r)) stop('Urządzenie zostało bez zmian.');
+      pay = p;
+      cfg = { mode: 'github', token: p.t, repo: p.r, who: '', userId: '' };
+      return (function look(n) { // świeżo zapisany kod GitHub potrafi pokazać dopiero po chwili
+        return probe(cfg).then(function (c) {
+          return (c.base && one(c.base.pairs || [], p.p)) || n >= 3 ? c : sleep(1500).then(function () { return look(n + 1); });
+        });
+      })(1);
+    }).then(function (c) {
+      var pair = c.base && one(c.base.pairs || [], pay.p), u = c.base && one(c.base.users || [], pay.u);
+      if (!pair) stop('Tego kodu nie ma już w dzienniku. Poproś o nowy.');
+      if (pair.used) stop('Ten kod został już użyty. Poproś o nowy.');
+      if (pair.exp < nowISO()) stop('Ten kod już wygasł. Poproś o nowy.');
+      if (!u || pair.uid !== u.id || pair.kind !== pay.k) stop('Konto z tego kodu już nie istnieje. Poproś o nowy kod.');
+      if (pair.kind === 'device') return finishJoin(c, u, {}, pair.id);
+      S.join = { con: c, pay: pay };
+      render(true); window.scrollTo(0, 0);
+    }).catch(function (e) { back(); fail(form, e.known ? e.message : errorText(e, pay && pay.r), e.known ? 'j-code' : ''); });
+  }
+  function joinPass(form) {
+    var j = S.join, pass = $('#jp-pass').value, nameEl = $('#jp-name'), users = j.con.base.users, u = one(users, j.pay.u);
+    var name = nameEl ? nameEl.value.trim() : u.name;
+    if (!name) return fail(form, 'Wpisz imię.', 'jp-name');
+    if (users.some(function (x) { return x.id !== u.id && normName(x.name) === normName(name); })) return fail(form, 'To imię ma już inne konto w tym dzienniku. Wpisz inne.', 'jp-name');
+    if (pass.length < MIN_PASS) return fail(form, 'Hasło musi mieć co najmniej ' + MIN_PASS + ' znaków.', 'jp-pass');
+    var back = busy(form, 'Zapisuję…');
+    K.hash(pass).then(function (auth) {
+      var f = { auth: auth };
+      if (name !== u.name) f.name = name;
+      return finishJoin(j.con, u, f, j.pay.p);
+    }).catch(function (e) { back(); fail(form, errorText(e)); });
+  }
+  function finishJoin(c, u, fields, pairId) {
+    return adopt(c).then(function () {
+      S.cfg.userId = u.id; saveCfg();
+      var ops = [{ t: 'pair.use', id: pairId, dev: DEVICE }, deviceOp(u.id)];
+      if (Object.keys(fields).length) ops.unshift({ t: 'user.patch', id: u.id, fields: fields });
+      commit(ops);
+      enter(findUser(u.id));
+    });
+  }
+
+  /* ---------- wczytywanie */
   function renderLoading() {
     return '<div class="setup">' + BRAND_HEAD +
       (S.status === 'error' || S.status === 'offline' ? '<div class="notice err"><p>' + esc(errorText(S.error)) + '</p></div>' : '<p class="lead">Wczytywanie danych…</p>') +
       syncPill() + '</div>';
   }
-  function renderProfile(r) {
-    var me = currentUser();
-    if (!S.pf) {
-      S.pf = (r.step === 'who' || !me) ? { step: 'who', name: me || userByName(S.cfg.who) ? '' : (S.cfg.who || '') }
-        : { step: 'cars', draft: clone(me) };
-    }
-    return S.pf.step === 'cars' && S.pf.draft ? renderProfileCars(me) : renderProfileWho(me);
-  }
   function initial(name) { return (String(name || '?').trim().charAt(0) || '?').toUpperCase(); }
-  function renderProfileWho(me) {
-    var users = data().users.slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'pl'); });
-    var html = '<div class="setup">' + BRAND_HEAD +
-      '<h1 class="ptitle">Kim jesteś?</h1>' +
-      '<p class="lead">Każda osoba wybiera swoje pojazdy i widzi tylko je. ' +
-      (users.length ? 'Stuknij swoje imię albo dopisz nową osobę.' : 'Wpisz swoje imię, a potem zaznacz swoje pojazdy.') + '</p>';
-    if (!me && S.cfg.userId) {
-      html += '<div class="notice"><p>Osoba ' + (S.cfg.who ? '„' + esc(S.cfg.who) + '” ' : '') +
-        'została usunięta z dziennika. Wybierz siebie z listy albo dopisz się ponownie.</p></div>';
+  function avatar(u) { return '<span class="uav' + (u.serwis ? ' serwis' : '') + '">' + (u.serwis ? icon('wrench') : esc(initial(u.name))) + '</span>'; }
+
+  /* ---------- moje konto i urządzenia */
+  function renderAccount(me) {
+    var html = pageHead('Moje konto', '#/') + '<div class="cards" style="' + carVars(ACCENT) + '">';
+    var mine = vehicles();
+    html += '<div class="card"><h3>Konto</h3><div class="upick urow">' + avatar(me) + '<span class="upick-body"><span class="upick-name">' + esc(me.name) + '</span>' +
+      '<span class="upick-sub">' + esc(userSummary(me)) + '</span></span></div>' +
+      (me.serwis ? '' : '<p class="small muted gap-top">' + (mine.length ? 'Twoje pojazdy: ' + esc(mine.map(function (v) { return v.name; }).join(', ')) + '. ' : '') + 'Pojazdy przydziela konto serwis. Pojazd dodany przez Ciebie jest od razu Twój.</p>') +
+      (!isLocal() && !me.auth ? '<p class="small err-text gap-top">Konto nie ma jeszcze hasła.</p>' : '') +
+      '<div class="actions"><button type="button" class="btn btn-sm" data-act="name-edit">' + icon('edit') + 'Zmień imię</button>' +
+      (isLocal() ? '' : '<button type="button" class="btn btn-sm' + (me.auth ? '' : ' btn-car') + '" data-act="password">' + icon('key') + (me.auth ? 'Zmień hasło' : 'Ustaw hasło') + '</button>' +
+        '<button type="button" class="btn btn-sm" data-act="logout">' + icon('out') + 'Wyloguj</button>') + '</div></div>';
+    if (isLocal()) {
+      return html + '<div class="card"><h3>Tylko na tym urządzeniu</h3><p class="muted small">Ten dziennik nie wychodzi do internetu, dlatego nie da się go połączyć z drugim telefonem ani nikogo zaprosić. ' +
+        'Rób co jakiś czas kopię do pliku.</p><div class="actions"><button type="button" class="btn btn-sm" data-act="export">' + icon('download') + 'Pobierz kopię</button></div></div>' +
+        '<div class="card"><h3>Masz zaproszenie?</h3><p class="muted small">Możesz przenieść to urządzenie do dziennika innej osoby.</p><div class="actions"><a class="btn btn-sm" href="#/polacz">' + icon('qr') + 'Mam kod</a></div></div></div>';
     }
-    if (users.length) {
-      html += '<div class="ulist">' + users.map(function (u) {
-        var isMe = me && me.id === u.id;
-        return '<button class="upick' + (isMe ? ' me' : '') + '" data-act="pf-user" data-id="' + esc(u.id) + '">' +
-          '<span class="uav' + (u.serwis ? ' serwis' : '') + '">' + (u.serwis ? icon('wrench') : esc(initial(u.name))) + '</span>' +
-          '<span class="upick-body"><span class="upick-name">' + esc(u.name) + '</span>' +
-          '<span class="upick-sub">' + esc(userSummary(u)) + (isMe ? ' · to Ty' : '') + '</span></span></button>';
-      }).join('') + '</div>';
+    var devs = data().devices.filter(function (x) { return !x.off && (me.serwis || x.uid === me.id); })
+      .sort(function (a, b) { return (b.id === DEVICE) - (a.id === DEVICE) || (b.uid === me.id) - (a.uid === me.id) || (a.at < b.at ? 1 : -1); });
+    html += '<div class="card"><h3>' + (me.serwis ? 'Połączone urządzenia' : 'Moje urządzenia') + '</h3>' +
+      '<div class="ulist urows">' + devs.map(function (x) {
+        var here = x.id === DEVICE, u = findUser(x.uid);
+        return '<div class="upick urow' + (here ? ' me' : '') + '"><span class="uav">' + icon('phone') + '</span><span class="upick-body"><span class="upick-name">' + esc(x.name) + '</span>' +
+          '<span class="upick-sub num">' + (here ? 'to urządzenie' : esc((me.serwis && u ? u.name + ' · ' : '') + 'od ' + dayOf(x.at))) + '</span></span>' +
+          (here ? '' : '<button type="button" class="btn btn-sm btn-danger urow-del" data-act="device-off" data-id="' + esc(x.id) + '" aria-label="Odłącz urządzenie ' + esc(x.name) + '">Odłącz</button>') + '</div>';
+      }).join('') + '</div>' +
+      '<div class="actions"><button type="button" class="btn btn-sm btn-car" data-act="code-device">' + icon('qr') + 'Dodaj moje urządzenie</button></div>' +
+      '<p class="hint">Możesz połączyć dowolnie wiele urządzeń. Na każdym zobaczysz to samo konto.' +
+      (me.serwis ? ' Zgubiony telefon odłącz tutaj i dodatkowo usuń klucz na GitHubie.' : '') + '</p></div>';
+    if (me.serwis) {
+      html += '<div class="card"><h3>Osoby w dzienniku</h3><p class="muted small">Zapraszanie osób, przydzielanie pojazdów i role.</p>' +
+        '<div class="actions"><a class="btn btn-sm" href="#/osoby">' + icon('users') + 'Osoby (' + data().users.length + ')</a></div></div>';
     }
-    html += '<form id="pf-who-form" novalidate style="' + carVars(ACCENT) + '">' +
-      '<label class="field"><span>' + (users.length ? 'Nowa osoba – imię' : 'Twoje imię') + '</span><div class="inline">' +
-      '<input id="pf-name" autocomplete="given-name" placeholder="np. Mama" value="' + esc(S.pf.name || '') + '">' +
-      '<button class="btn btn-car" type="submit">Dalej</button></div>' +
-      '<div id="pf-err" class="hint err-text" role="alert"></div></label></form>';
-    if (me) html += '<a class="btn btn-ghost btn-block" href="#/">Anuluj</a>';
-    return html + '</div>';
+    return html + '<div class="card"><h3>Usunięcie konta</h3><p class="muted small">Twoje konto, hasło i lista urządzeń znikną z dziennika. Wpisy i pojazdy zostają, bo korzystają z nich inne osoby.</p>' +
+      '<div class="actions"><button type="button" class="btn btn-sm btn-danger" data-act="account-del">' + icon('trash') + 'Usuń moje konto</button></div></div></div>';
   }
-  function renderProfileCars(me) {
-    var dr = S.pf.draft, vs = allVehicles(), users = data().users;
-    var others = function (vid) {
-      return users.filter(function (u) { return u.id !== dr.id && !u.serwis && (u.vehicles || []).indexOf(vid) >= 0; })
-        .map(function (u) { return u.name; });
-    };
-    var backBtn = S.pf.from === 'who' || !me
-      ? '<button type="button" class="plain-back" data-act="pf-back" aria-label="Wróć">' + icon('back') + '</button>'
-      : '<a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a>';
-    var html = '<div class="setup setup-wide">' +
-      '<div class="pagehead">' + backBtn + '<h1>' + (me && me.id === dr.id ? 'Moje pojazdy' : 'Twoje pojazdy') + '</h1></div>' +
-      '<p class="lead"><b class="pf-who">' + esc(dr.name) + '</b> – zaznacz pojazdy, które są Twoje. ' +
-      'Tylko one będą się u Ciebie pokazywać (lista, przypomnienia, powiadomienia) i tylko je będziesz edytować.</p>';
-    if (vs.length) {
-      html += '<div class="vpicks' + (dr.serwis ? ' off' : '') + '">' + vs.map(function (v) {
-        var on = (dr.vehicles || []).indexOf(v.id) >= 0, o = others(v.id);
-        return '<label class="vpick" style="' + carVars(v.color) + '"><input type="checkbox" class="pf-v" value="' + esc(v.id) + '"' + (on ? ' checked' : '') + '>' +
-          '<span class="vpick-box"><span class="vpick-paint"></span><span class="vpick-check">' + icon('check') + '</span>' +
-          '<span class="vpick-body"><span class="vpick-name">' + esc(v.name) + '</span>' +
-          (o.length ? '<span class="vpick-sub">też: ' + esc(o.join(', ')) + '</span>' : '') + '</span>' +
-          brandLogo(v, 'vpick-logo') + '</span></label>';
-      }).join('') + '</div>';
-    } else {
-      html += '<div class="allgood gap-top">W dzienniku nie ma jeszcze pojazdów. Dodasz je potem przyciskiem „Dodaj pojazd” – nowy pojazd od razu będzie Twój.</div>';
-    }
-    html += '<label class="vpick vpick-serwis" style="' + carVars(ACCENT) + '"><input type="checkbox" id="pf-serwis"' + (dr.serwis ? ' checked' : '') + '>' +
-      '<span class="vpick-box"><span class="vpick-paint"></span><span class="vpick-check">' + icon('check') + '</span>' +
-      '<span class="vpick-body"><span class="vpick-name">Serwis – dostęp do wszystkiego</span>' +
-      '<span class="vpick-sub">Widzi i może edytować wszystkie pojazdy, także dodane później.</span></span>' +
-      '<span class="vpick-icon">' + icon('wrench') + '</span></span></label>' +
-      '<label class="field" style="' + carVars(ACCENT) + '"><span>Imię (widoczne przy wpisach)</span><input id="pf-dname" value="' + esc(dr.name) + '"></label>' +
-      '<div class="savebar"><div id="pf-err" class="notice err hidden" role="alert"></div>' +
-      '<button type="button" class="btn btn-car btn-lg btn-block" data-act="pf-save" style="' + carVars(ACCENT) + '">' + icon('check') + 'Zapisz</button></div>';
-    return html + '</div>';
-  }
-  function saveProfile() {
-    var dr = S.pf && S.pf.draft;
-    if (!dr) return;
-    var err = $('#pf-err');
-    var fail = function (m) { if (err) { err.textContent = m; err.classList.remove('hidden'); } };
-    var name = String(dr.name || '').trim();
-    if (!name) return fail('Wpisz imię.');
-    var clash = userByName(name);
-    if (clash && clash.id !== dr.id) return fail('Jest już osoba o imieniu „' + clash.name + '”. Wróć i wybierz ją z listy albo wpisz inne imię.');
-    var old = findUser(dr.id);
-    var u = Object.assign(clone(old) || { id: dr.id, createdAt: nowISO() }, {
-      name: name,
-      vehicles: (dr.vehicles || []).filter(function (id) { return findVehicle(id); }),
-      serwis: !!dr.serwis,
-      updatedAt: nowISO()
+  // okno z krótkim formularzem
+  function openForm(o) {
+    return openModal(sheetHead(o.title, o.sub) + '<form novalidate>' + o.body + '<div class="sheet-foot"><div class="notice err hidden form-err" role="alert"></div><div class="actions">' +
+      '<button type="button" class="btn" data-close>' + (o.cancel || 'Anuluj') + '</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div></div></form>', {
+      style: carVars(ACCENT), dismissible: false,
+      onMount: function (w) { var f = w.querySelector('form'); f.addEventListener('submit', function (ev) { ev.preventDefault(); o.save(w, f); }); }
     });
-    S.cfg.userId = u.id; S.cfg.who = u.name; saveCfg();
-    S.pf = null;
-    commit({ t: 'user.put', user: u });
-    if (parseRoute().name === 'profile') location.hash = '#/';
-    window.scrollTo(0, 0);
-    toast(u.serwis ? 'Zapisano – widzisz wszystkie pojazdy ✓' : 'Zapisano – ' + userSummary(u) + ' ✓');
   }
-  function becomeUser(u) {
-    S.cfg.userId = u.id; S.cfg.who = u.name; saveCfg();
-    S.pf = null;
-    recompute();
-    if (parseRoute().name === 'profile') location.hash = '#/'; else render();
-    window.scrollTo(0, 0);
-    toast('Cześć, ' + u.name + '!');
-    maybeNotify();
+  function openName() {
+    var me = currentUser();
+    openForm({ title: 'Zmień imię', body: '<label class="field"><span>Imię</span><input id="nm-name" autocomplete="username" value="' + esc(me.name) + '" data-autofocus>' +
+      '<div class="hint">' + (isLocal() ? 'Widać je przy wpisach.' : 'Widać je przy wpisach. Tym imieniem też się logujesz.') + '</div></label>',
+    save: function (w, f) {
+      var name = $('#nm-name', w).value.trim(), clash = userByName(name);
+      if (!name) return fail(f, 'Wpisz imię.', 'nm-name');
+      if (clash && clash.id !== me.id) return fail(f, 'To imię ma już inne konto.', 'nm-name');
+      commit({ t: 'user.patch', id: me.id, fields: { name: name } });
+      S.cfg.who = name; saveCfg();
+      closeModal(w);
+      toast('Zapisano ✓');
+    } });
+  }
+  function openPassword(first) {
+    var me = currentUser();
+    if (!me || !K.ok) return;
+    openForm({ title: me.auth ? 'Zmień hasło' : 'Ustaw hasło', sub: me.name, cancel: first ? 'Później' : 'Anuluj',
+      body: (me.auth ? passField('p-old', 'Obecne hasło', 'current-password') : '<p class="muted small gap-bot">Od tej wersji każda osoba ma swoje prywatne konto. Ustaw hasło, żeby nikt inny nie mógł na nie wejść. Na tym urządzeniu nie trzeba będzie go wpisywać.</p>') +
+        '<input type="text" class="hidden" autocomplete="username" value="' + esc(me.name) + '" aria-hidden="true" tabindex="-1">' +
+        passField('p-new', 'Nowe hasło', 'new-password', NEW_PASS_HINT),
+      save: function (w, f) {
+        var pass = $('#p-new', w).value, old = $('#p-old', w);
+        if (old && !old.value) return fail(f, 'Wpisz obecne hasło.', 'p-old');
+        if (pass.length < MIN_PASS) return fail(f, 'Hasło musi mieć co najmniej ' + MIN_PASS + ' znaków.', 'p-new');
+        var back = busy(f, 'Zapisuję…');
+        (old ? K.check(old.value, me.auth) : Promise.resolve(true)).then(function (ok) {
+          if (!ok) { back(); return fail(f, 'Obecne hasło się nie zgadza.', 'p-old'); }
+          return K.hash(pass).then(function (auth) {
+            S.cfg.auth = clone(auth); saveCfg();
+            commit({ t: 'user.patch', id: me.id, fields: { auth: auth } });
+            closeModal(w);
+            toast('Hasło zapisane ✓');
+          });
+        }).catch(function (e) { back(); fail(f, 'Nie udało się: ' + e.message); });
+      } });
+  }
+  function deleteAccount() {
+    var me = currentUser();
+    if (lastSerwis(me.id) && data().users.length > 1) return alert('To jedyne konto z rolą serwis. Najpierw nadaj tę rolę innej osobie w „Osoby w dzienniku”.');
+    var ans = prompt('Konto „' + me.name + '” zostanie usunięte z dziennika, a to urządzenie odłączone. Tego nie da się cofnąć.\nAby potwierdzić, wpisz: USUŃ');
+    if (!ans || ans.trim().toUpperCase() !== 'USUŃ') return;
+    commit({ t: 'user.del', id: me.id, name: me.name });
+    dropping = true;
+    flush().then(function () { wipe('Konto zostało usunięte.'); }, function () { dropping = false; toast('Konto zniknie z dziennika, gdy wróci internet.', 5000); });
+  }
+
+  /* ---------- osoby w dzienniku (tylko serwis) */
+  function renderPeople(me) {
+    return pageHead('Osoby', '#/konto') + '<div class="setup setup-wide" style="' + carVars(ACCENT) + '">' +
+      '<p class="lead">Stuknij osobę, żeby zmienić jej pojazdy albo rolę.</p><div class="ulist">' + sortedUsers().map(function (u) {
+        var wait = !u.auth && data().pairs.some(function (p) { return p.uid === u.id && p.kind === 'invite' && !p.used && p.exp > nowISO(); });
+        return '<a class="upick' + (u.id === me.id ? ' me' : '') + '" href="#/osoby/' + encodeURIComponent(u.id) + '">' + avatar(u) +
+          '<span class="upick-body"><span class="upick-name">' + esc(u.name) + '</span><span class="upick-sub">' + esc(userSummary(u)) + (u.id === me.id ? ' · to Ty' : '') +
+          (u.auth ? '' : wait ? ' · czeka na przyjęcie zaproszenia' : ' · bez hasła') + '</span></span><span class="upick-go">' + icon('next') + '</span></a>';
+      }).join('') + '</div><a class="btn btn-car btn-lg btn-block" href="#/osoby/nowa">' + icon('plus') + 'Zaproś osobę</a></div>';
+  }
+  function renderPerson(id, me) {
+    var isNew = id === 'nowa', p = isNew ? { id: '', name: '', vehicles: [], serwis: false } : findUser(id);
+    if (!p) return pageHead('Nie ma takiej osoby', '#/osoby');
+    var vs = allVehicles(), users = data().users;
+    var others = function (vid) {
+      return users.filter(function (u) { return u.id !== p.id && !u.serwis && (u.vehicles || []).indexOf(vid) >= 0; }).map(function (u) { return u.name; });
+    };
+    var html = '<div class="setup setup-wide" data-hold="osoba-' + esc(id) + '">' + pageHead(isNew ? 'Zaproś osobę' : p.name, '#/osoby') +
+      '<form id="person-form" data-id="' + esc(p.id) + '" novalidate style="' + carVars(ACCENT) + '">' +
+      '<label class="field"><span>Imię</span><input id="pf-dname" autocomplete="off" value="' + esc(p.name) + '" placeholder="np. Mama"></label>' +
+      '<h2 class="sub-title">Pojazdy tej osoby</h2>';
+    html += vs.length ? '<div class="vpicks' + (p.serwis ? ' off' : '') + '">' + vs.map(function (v) {
+      var o = others(v.id);
+      return '<label class="vpick" style="' + carVars(v.color) + '"><input type="checkbox" class="pf-v" value="' + esc(v.id) + '"' + ((p.vehicles || []).indexOf(v.id) >= 0 ? ' checked' : '') + '>' +
+        '<span class="vpick-box"><span class="vpick-paint"></span><span class="vpick-check">' + icon('check') + '</span>' +
+        '<span class="vpick-body"><span class="vpick-name">' + esc(v.name) + '</span>' + (o.length ? '<span class="vpick-sub">też: ' + esc(o.join(', ')) + '</span>' : '') + '</span>' +
+        brandLogo(v, 'vpick-logo') + '</span></label>';
+    }).join('') + '</div>' : '<div class="allgood gap-bot">W dzienniku nie ma jeszcze pojazdów.</div>';
+    html += '<label class="vpick vpick-serwis"><input type="checkbox" id="pf-serwis"' + (p.serwis ? ' checked' : '') + '>' +
+      '<span class="vpick-box"><span class="vpick-paint"></span><span class="vpick-check">' + icon('check') + '</span><span class="vpick-body"><span class="vpick-name">Serwis – wszystkie pojazdy</span>' +
+      '<span class="vpick-sub">Zmienia też konta innych osób i może usuwać pojazdy.</span></span><span class="vpick-icon">' + icon('wrench') + '</span></span></label>';
+    if (!isNew && p.id !== me.id) {
+      html += '<div class="card gap-bot"><h3>Dostęp</h3><p class="muted small">' + (p.auth ? 'Osoba nie pamięta hasła? Wygeneruj kod, którym ustawi nowe.' : 'Konto nie ma jeszcze hasła. Wygeneruj kod, którym ta osoba je ustawi i połączy swój telefon.') + '</p>' +
+        '<div class="actions"><button type="button" class="btn btn-sm" data-act="code-reset" data-id="' + esc(p.id) + '">' + icon('qr') + 'Kod dla tej osoby</button>' +
+        '<button type="button" class="btn btn-sm btn-danger" data-act="user-del" data-id="' + esc(p.id) + '">' + icon('trash') + 'Usuń konto</button></div></div>';
+    }
+    return html + '<div class="savebar">' + formEnd(isNew ? 'Dalej: kod zaproszenia' : 'Zapisz') + '</div></form></div>';
+  }
+  function savePerson(form) {
+    var id = form.getAttribute('data-id'), p = id && findUser(id), me = currentUser();
+    var name = $('#pf-dname').value.trim(), clash = userByName(name), serwis = $('#pf-serwis').checked;
+    if (!name) return fail(form, 'Wpisz imię.', 'pf-dname');
+    if (clash && clash.id !== id) return fail(form, 'Jest już konto o imieniu „' + clash.name + '”. Wpisz inne.', 'pf-dname');
+    if (p && p.serwis && !serwis && lastSerwis(id)) return fail(form, 'To jedyne konto z rolą serwis. Najpierw nadaj ją innej osobie.');
+    if (p && p.id === me.id && !serwis && p.serwis && !confirm('Odebrać sobie rolę serwis? Przywrócić ją będzie mogła tylko inna osoba z tą rolą.')) return;
+    var f = { name: name, serwis: serwis, vehicles: $$('.pf-v', form).filter(function (c) { return c.checked && findVehicle(c.value); }).map(function (c) { return c.value; }) };
+    if (p) {
+      commit({ t: 'user.patch', id: id, fields: f });
+      if (id === me.id) { S.cfg.who = name; saveCfg(); }
+      go(id === me.id && !serwis ? '#/' : '#/osoby');
+      toast('Zapisano ✓');
+      return;
+    }
+    if (!isLocal() && navigator.onLine === false) return fail(form, 'Do zaproszenia potrzebny jest internet.');
+    var u = Object.assign({ id: uid(), createdAt: nowISO(), updatedAt: nowISO() }, f);
+    commit({ t: 'user.put', user: u });
+    go('#/osoby');
+    openCode('invite', u);
+  }
+  function deleteUser(id) {
+    var u = findUser(id);
+    if (!u || u.id === S.cfg.userId) return;
+    if (lastSerwis(id)) return alert('To jedyne konto z rolą serwis.');
+    if (!confirm('Usunąć konto „' + u.name + '”?\n\nWpisy i pojazdy zostają w dzienniku. Urządzenia tej osoby zostaną odłączone przy najbliższym połączeniu z internetem.')) return;
+    commit({ t: 'user.del', id: u.id, name: u.name });
+    go('#/osoby');
+    toast('Usunięto konto: ' + u.name);
+  }
+
+  /* ---------- okno z kodem */
+  var CODE_TEXT = {
+    device: ['Dodaj moje urządzenie', ['Na drugim urządzeniu otwórz aplikację i wybierz „Mam kod”.', 'Zeskanuj ten kod QR.', 'Wpisz hasło kodu.']],
+    invite: ['Zaproszenie', ['Wyślij tej osobie link albo pokaż kod QR.', 'Osoba otwiera link albo w aplikacji wybiera „Mam kod” i skanuje.', 'Wpisuje hasło kodu i ustawia swoje hasło.']],
+    reset: ['Kod dla tej osoby', ['Wyślij tej osobie link albo pokaż kod QR.', 'Osoba otwiera link albo w aplikacji wybiera „Mam kod” i skanuje.', 'Wpisuje hasło kodu i ustawia nowe hasło.']]
+  };
+  function appUrl() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
+  function qrSvg(text) {
+    var q = window.qrcode(0, 'L'), n, d = '';
+    q.addData(text, 'Byte'); q.make();
+    n = q.getModuleCount();
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) if (q.isDark(y, x)) d += 'M' + (x + 4) + ' ' + (y + 4) + 'h1v1h-1z';
+    return '<svg viewBox="0 0 ' + (n + 8) + ' ' + (n + 8) + '" shape-rendering="crispEdges" role="img" aria-label="Kod QR do zeskanowania"><path fill="#fff" d="M0 0h' + (n + 8) + 'v' + (n + 8) + 'H0z"/><path fill="#000" d="' + d + '"/></svg>';
+  }
+  function lib(test, src) {
+    return test() ? Promise.resolve() : new Promise(function (ok, bad) {
+      var s = document.createElement('script');
+      s.src = src; s.onload = ok;
+      s.onerror = function () { bad(new Error('Nie udało się wczytać pliku ' + src + '. Sprawdź internet.')); };
+      document.head.appendChild(s);
+    });
+  }
+  function openCode(kind, u) {
+    var t = CODE_TEXT[kind], me = currentUser();
+    if (!u || !me || !K.ok) return;
+    var w = openModal(sheetHead(t[0], kind === 'device' ? '' : u.name) + '<div class="codebox" aria-live="polite"><p class="muted">Przygotowuję kod…</p></div>' +
+      '<div class="sheet-foot"><div class="actions"><button type="button" class="btn btn-car" data-close>Gotowe</button></div></div>', { style: carVars(ACCENT) });
+    var box = $('.codebox', w), code = K.newCode(), pid = uid() + uid(), exp = Date.now() + CODE_MINUTES[kind] * 60000, link;
+    w.phClose = function () { S.codeWatch = null; };
+    commit({ t: 'pair.put', pair: { id: pid, uid: u.id, kind: kind, exp: new Date(exp).toISOString(), by: me.id } });
+    Promise.all([K.seal({ v: 1, r: S.cfg.repo, t: S.cfg.token, u: u.id, k: kind, p: pid, e: exp }, code), lib(function () { return window.qrcode; }, 'qrcode.js'), flush()]).then(function (x) {
+      link = appUrl() + '#/polacz/' + x[0];
+      box.innerHTML = '<div class="qr">' + qrSvg(link) + '</div><p class="code-label">Hasło kodu</p><div class="bigcode">' + K.showCode(code) + '</div>' +
+        '<p class="hint center num">' + (kind === 'device' ? 'Ważny do ' + pad(new Date(exp).getHours()) + ':' + pad(new Date(exp).getMinutes()) : 'Ważny do ' + fmtDateTime(new Date(exp).toISOString())) + ' · działa tylko raz</p>' +
+        '<ol class="steps">' + t[1].map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ol>' +
+        '<div class="actions">' + (navigator.share ? '<button type="button" class="btn btn-sm" id="cd-share">' + icon('link') + 'Wyślij link</button>' : '') +
+        '<button type="button" class="btn btn-sm" id="cd-copy">' + icon('link') + 'Kopiuj link</button></div>' +
+        '<p class="hint">Kto ma link <b>i</b> hasło kodu, wejdzie na to konto. Hasło podaj osobno, np. przez telefon.</p>';
+      $('#cd-copy', w).addEventListener('click', function () { copyText(link, 'Skopiowano link ✓'); });
+      var sh = $('#cd-share', w);
+      if (sh) sh.addEventListener('click', function () {
+        navigator.share({ title: 'Petrolheads', text: 'Link do dziennika Petrolheads. Hasło do kodu podam osobno.', url: link }).catch(function () { /* anulowano */ });
+      });
+      if (stack.indexOf(w) >= 0) S.codeWatch = { id: pid, done: function () {
+        box.innerHTML = '<div class="allgood">' + icon('check') + '<span>Gotowe, urządzenie zostało połączone.</span></div>';
+        toast('Urządzenie połączone ✓');
+      } };
+    }).catch(function (e) {
+      box.innerHTML = '<div class="notice err"><p>' + esc(e.status || e.offline ? errorText(e) : e.message || String(e)) + '</p></div><p class="muted small">Do kodu potrzebny jest internet. Zamknij okno i spróbuj ponownie.</p>';
+    });
+  }
+  function copyText(text, msg) {
+    var old = function () {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+      ($('.sheet') || document.body).appendChild(ta); ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { /* */ }
+      ta.parentNode.removeChild(ta);
+      if (!ok) throw new Error('schowek');
+    };
+    (navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).catch(old) : new Promise(function (ok) { old(); ok(); }))
+      .then(function () { toast(msg); }, function () { toast('Nie udało się skopiować.'); });
+  }
+
+  /* ---------- skanowanie aparatem */
+  // o: { title, hint, format, accept(text) → dane albo null, bad, done(dane) }
+  function openScan(o) {
+    var cam = null, w = openModal(sheetHead(o.title) + '<div class="scan"><video playsinline muted></video><div class="scan-frame"></div></div>' +
+      '<p class="scan-msg" role="status">Uruchamiam aparat…</p><p class="hint">' + o.hint + '</p>' +
+      '<div class="sheet-foot"><div class="actions"><button type="button" class="btn" data-close>Anuluj</button><button type="button" class="btn btn-car" id="sc-photo">' + icon('camera') + 'Zdjęcie</button></div></div>', { style: carVars(ACCENT) });
+    var msg = $('.scan-msg', w), say = function (m) { msg.textContent = m; };
+    var hit = function (text) {
+      var d = o.accept(text);
+      if (!d) { say(o.bad); return false; }
+      closeModal(w);
+      o.done(d);
+      return true;
+    };
+    w.phClose = function () { if (cam) cam.stop(); cam = null; };
+    lib(function () { return window.PH_SKAN; }, 'skan.js').then(function () {
+      if (stack.indexOf(w) < 0) return;
+      var v = $('video', w);
+      v.addEventListener('playing', function () { say('Szukam kodu…'); });
+      cam = window.PH_SKAN.camera(v, o.format, hit, function (e) {
+        $('.scan', w).classList.add('hidden');
+        say(e && e.name === 'NotAllowedError' ? 'Aplikacja nie ma zgody na aparat. Zrób zdjęcie przyciskiem poniżej.' : 'Nie udało się włączyć aparatu. Zrób albo wybierz zdjęcie kodu.');
+      });
+      $('#sc-photo', w).addEventListener('click', function () {
+        var inp = document.createElement('input');
+        inp.type = 'file'; inp.accept = 'image/*';
+        inp.addEventListener('change', function () {
+          var f = inp.files && inp.files[0];
+          if (!f) return;
+          say('Czytam zdjęcie…');
+          window.PH_SKAN.photo(f, o.format).then(function (text) {
+            if (stack.indexOf(w) < 0) return;
+            if (!text) say('Na zdjęciu nie widać kodu. Zrób je z bliska, prosto i w dobrym świetle.'); else hit(text);
+          }).catch(function () { say('Nie udało się odczytać zdjęcia.'); });
+        });
+        inp.click();
+      });
+    }).catch(function () { say('Nie udało się wczytać skanera. Sprawdź internet.'); });
+  }
+  function scanQr() {
+    openScan({ title: 'Skanuj kod QR', hint: 'Skieruj aparat na kod widoczny na drugim urządzeniu.', format: 'QRCode', accept: K.blobOf,
+      bad: 'To nie jest kod z aplikacji Petrolheads.', done: function (blob) { S.join = { blob: blob }; render(true); var c = $('#j-code'); if (c) c.focus(); } });
   }
 
   /* ---------- instalacja na telefonie */
@@ -878,22 +1398,43 @@
   function renderHome() {
     var d = data(), vs = vehicles(), due = allDue(), me = currentUser(), html = '';
     html += '<header class="topbar"><div class="brand">' + BRAND + '<div><h1 class="brand-name">Petrolheads</h1><div class="brand-sub">' +
-      esc(me ? me.name + (me.serwis ? ' · serwis' : '') : 'dziennik napraw') + '</div></div></div>' + syncPill() + '</header>';
+      esc(me.name + (me.serwis && !isLocal() ? ' · serwis' : '')) + '</div></div></div>' + syncPill() + '</header>';
     html += installBanner();
     if (S.status === 'error' && S.error) html += '<div class="notice err"><p>' + esc(errorText(S.error)) + '</p></div>';
-    if (!vs.length && d.vehicles.length) {
-      html += '<div class="notice" style="' + carVars(ACCENT) + '"><h3>Nie masz jeszcze wybranych pojazdów</h3>' +
-        '<p class="muted">Zaznacz, które pojazdy są Twoje – tylko one będą się tu pokazywać.</p>' +
-        '<div class="actions"><a class="btn btn-car" href="#/profil">' + icon('check') + 'Wybierz moje pojazdy</a></div></div>';
+    html += homeNotice(me);
+    if (!vs.length && !me.serwis) {
+      html += '<div class="notice" style="' + carVars(ACCENT) + '"><h3>Nie masz jeszcze pojazdów</h3>' +
+        '<p class="muted">Poproś konto serwis o przydzielenie pojazdów albo dodaj własny.</p></div>';
     }
-    if (S.missing && !d.vehicles.length) {
-      html += '<div class="notice"><h3>Repozytorium jest puste</h3><p class="muted">Wczytaj plik z danymi (dane.json), żeby rozpocząć – albo dodaj pierwszy pojazd.</p>' +
-        '<div class="actions"><button class="btn btn-car" data-act="import" style="' + carVars(ACCENT) + '">' + icon('download') + 'Wczytaj dane z pliku</button></div></div>';
+    if (me.serwis && !d.vehicles.length) {
+      html += '<div class="notice"><h3>Dziennik jest pusty</h3><p class="muted">Dodaj pierwszy pojazd. Jeśli masz kopię dziennika w pliku, możesz ją wczytać.</p>' +
+        '<div class="actions"><button class="btn btn-car" data-act="vehicle-add" style="' + carVars(ACCENT) + '">' + icon('plus') + 'Dodaj pojazd</button>' +
+        '<button class="btn" data-act="import">' + icon('download') + 'Wczytaj kopię</button></div></div>';
     }
     // na komputerze pojazdy są po lewej, a przypomnienia obok; na telefonie przypomnienia są pierwsze
     var dueHtml = vs.length ? homeDue(due) : '', carsHtml = homeCars(d, vs, me);
     html += '<div class="home-grid' + (dueHtml ? '' : ' no-cars') + '">' + (isWide() ? carsHtml + dueHtml : dueHtml + carsHtml) + '</div>';
     return html;
+  }
+  // najwyżej jedna podpowiedź naraz, od najważniejszej
+  function homeNotice(me) {
+    var box = function (title, text, act) {
+      return '<div class="notice" style="' + carVars(ACCENT) + '"><h3>' + title + '</h3><p class="muted">' + text + '</p><div class="actions">' + act + '</div></div>';
+    };
+    if (!isLocal() && !me.auth && K.ok) {
+      return box('Ustaw hasło do swojego konta', 'Każda osoba ma teraz prywatne konto. Dopóki nie ustawisz hasła, nie zalogujesz się na innym urządzeniu.',
+        '<button class="btn btn-car" data-act="password">' + icon('key') + 'Ustaw hasło</button>');
+    }
+    if (!anySerwis()) {
+      return box('Dziennik nie ma konta serwis', 'Konto serwis zaprasza osoby, przydziela pojazdy i widzi je wszystkie. Może nim zostać Twoje konto.',
+        '<button class="btn btn-car" data-act="claim-serwis">' + icon('wrench') + 'Zostań serwisem</button>');
+    }
+    var last = store.get('backup', null);
+    if (isLocal() && data().vehicles.length && (!last || Date.now() - new Date(last).getTime() > BACKUP_DAYS * 86400000)) {
+      return box('Zrób kopię dziennika', 'Ten dziennik jest zapisany tylko na tym urządzeniu. Kopia w pliku uratuje go, gdy telefon się zepsuje.',
+        '<button class="btn btn-car" data-act="export">' + icon('download') + 'Pobierz kopię</button>');
+    }
+    return '';
   }
   function homeDue(due) {
     var html = '<section class="section home-due"><div class="section-head"><h2>Przypomnienia</h2>' +
@@ -910,8 +1451,8 @@
     return html + '</section>';
   }
   function homeCars(d, vs, me) {
-    var html = '<div class="home-cars"><section class="section"><div class="section-head"><h2>' + (me && me.serwis ? 'Wszystkie pojazdy' : 'Moje pojazdy') + '</h2>' +
-      '<span class="head-side"><span class="cnt">' + vs.length + '</span><a class="linkbtn" href="#/profil" aria-label="Zmień listę moich pojazdów">Zmień</a></span></div><div class="vgrid">';
+    var html = '<div class="home-cars"><section class="section"><div class="section-head"><h2>' + (me.serwis && !isLocal() ? 'Wszystkie pojazdy' : 'Moje pojazdy') + '</h2>' +
+      '<span class="head-side"><span class="cnt">' + vs.length + '</span><a class="linkbtn" href="#/konto">Konto</a></span></div><div class="vgrid">';
     vs.forEach(function (v) {
       var rems = remindersFor(v).filter(function (r) { return r.level !== 'ok'; });
       var worst = rems.reduce(function (a, r) { return worse(a, r.level); }, 'ok');
@@ -1057,6 +1598,7 @@
             if (r.kind === 'service') a += '<button class="btn btn-sm" data-act="rem-done" data-id="' + esc(r.entry.id) + '">' + icon('check') + 'Zrobione</button>';
             if (r.date) a += '<button class="btn btn-sm" data-act="ics" data-v="' + esc(v.id) + '" data-kind="' + r.kind + '" data-id="' + esc(r.entry ? r.entry.id : '') + '">' + icon('cal') + 'Do kalendarza</button>';
             if (r.kind !== 'service') a += '<button class="btn btn-sm" data-act="vehicle-edit" data-id="' + esc(v.id) + '">' + icon('edit') + 'Zmień datę</button>';
+            a += contactButtons(v, r);
             return a ? '<div class="actions">' + a + '</div>' : '';
           }
         });
@@ -1102,13 +1644,14 @@
       (iv.text ? '<div class="small muted">' + esc(iv.text) + '</div>' : '') + (!iv.km && !iv.months && !iv.text ? '—' : '') + '</div>' +
       '<div class="k">Rodzaj</div><div>' + esc(KINDS[v.kind] || '—') + ' · ' + esc(UNITS[v.unit] || '') + '</div>' +
       '</div></div>';
+    html += contactCard(v);
     if (v.notes) html += '<div class="card wide"><h3>Notatki</h3><div class="pre">' + esc(v.notes) + '</div></div>';
     return html + '</div>';
   }
 
   function renderGuide() {
     var items = guideItems(data()), links = guideLinks(data());
-    return '<div class="pagehead"><a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a><h1>Ściąga</h1></div>' +
+    return pageHead('Ściąga', '#/') +
       '<div class="cards"><div class="card"><h3>Wymiany co ile (orientacyjnie)</h3>' +
       '<p class="hint">Stuknij pozycję, żeby ją zmienić. Ściąga jest wspólna dla wszystkich w dzienniku.</p>' +
       (items.length ? '<ul class="glist">' + items.map(function (g) {
@@ -1130,37 +1673,43 @@
 
   /* ------------------------------------------------------------------ routing i render */
   function parseRoute() {
-    var p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+    var p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(function (x) { try { return decodeURIComponent(x); } catch (e) { return x; } });
     if (p[0] === 'v' && p[1]) return { name: 'vehicle', id: p[1], tab: p[2] || 'historia' };
     if (p[0] === 'sciaga') return { name: 'guide' };
-    if (p[0] === 'profil') return { name: 'profile', step: p[1] === 'kto' ? 'who' : 'cars' };
+    if (p[0] === 'konto' || p[0] === 'profil') return { name: 'account' };
+    if (p[0] === 'osoby') return { name: p[1] ? 'person' : 'people', id: p[1] || '' };
+    if (p[0] === 'polacz') return { name: 'join', blob: p[1] || '' };
+    if (p[0] === 'nowy') return { name: 'new' };
+    if (p[0] === 'klucz') return { name: 'key' };
     return { name: 'home' };
   }
   function setThemeColor(c) {
     var m = document.querySelector('meta[name="theme-color"]');
     if (m) m.setAttribute('content', c);
   }
-  function render() {
+  // force – przerysuj także ekran z formularzem (data-hold); zwykłe odświeżenie po synchronizacji go nie rusza
+  function render(force) {
     var main = $('#main');
     var active = document.activeElement, activeId = null, selStart = null;
     if (active && main.contains(active) && active.id) { activeId = active.id; try { selStart = active.selectionStart; } catch (e) { /* */ } }
-    var html, theme = BG;
-    if (!backend()) {
-      html = renderSetup();
-    } else {
-      var r = parseRoute();
-      if (!currentUser() || r.name === 'profile') {
-        // najpierw: kim jest osoba na tym urządzeniu i które pojazdy są jej
-        html = dataReady() ? renderProfile(r) : renderLoading();
-      } else if (r.name === 'vehicle') {
-        var v = findVehicle(r.id);
-        if (v && canSee(v)) { html = renderVehicle(v, r.tab); theme = normHex(v.color); }
-        else if (v) html = '<div class="pagehead"><a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a><h1>Brak dostępu</h1></div>' +
-          '<p class="lead">Tego pojazdu nie ma na Twojej liście pojazdów.</p><a class="btn" href="#/profil">Moje pojazdy</a>';
-        else html = '<div class="pagehead"><a class="plain-back" href="#/" aria-label="Wróć">' + icon('back') + '</a><h1>Nie ma takiego pojazdu</h1></div><p class="lead">Mógł zostać usunięty.</p>';
-      } else if (r.name === 'guide') html = renderGuide();
-      else html = renderHome();
-    }
+    var html, theme = BG, r = parseRoute(), me = backend() && dataReady() ? currentUser() : null;
+    if (r.name === 'join') html = renderJoin();
+    else if (!backend()) html = renderStart(r);
+    else if (!dataReady()) html = renderLoading();
+    else if (!me) html = renderLogin();
+    else if (r.name === 'account') html = renderAccount(me);
+    else if ((r.name === 'people' || r.name === 'person') && !isLocal()) {
+      html = !me.serwis ? pageHead('Brak dostępu', '#/') + '<p class="lead">Osobami zarządza konto serwis.</p>' : r.name === 'people' ? renderPeople(me) : renderPerson(r.id, me);
+    } else if (r.name === 'vehicle') {
+      var v = findVehicle(r.id);
+      if (v && canSee(v)) { html = renderVehicle(v, r.tab); theme = normHex(v.color); }
+      else html = pageHead('Nie ma takiego pojazdu', '#/') + '<p class="lead">Mógł zostać usunięty albo nie jest przydzielony do Twojego konta.</p>';
+    } else if (r.name === 'guide') html = renderGuide();
+    else html = renderHome();
+
+    var m = /data-hold="([^"]*)"/.exec(html), hold = m ? m[1] + '|' + (S.update || '') + '|' + (S.updateHide || '') : null;
+    if (hold && !force && main.phHold === hold) return;
+    main.phHold = hold;
     main.innerHTML = (backend() ? updateNotice() : '') + html;
     setThemeColor(theme);
     if (activeId) {
@@ -1172,13 +1721,17 @@
   var prevRoute = null;
   function onRoute() {
     var r = parseRoute();
-    var samePage = prevRoute && prevRoute.name === r.name && prevRoute.id === r.id && prevRoute.step === r.step;
+    // kod z linku od razu znika z adresu i z historii przeglądarki
+    if (r.name === 'join' && r.blob) {
+      S.join = K.blobOf(r.blob) ? { blob: K.blobOf(r.blob) } : null;
+      try { history.replaceState(null, '', '#/polacz'); } catch (e) { /* */ }
+      r = { name: 'join' };
+    } else if (r.name !== 'join') S.join = null;
+    var samePage = prevRoute && prevRoute.name === r.name && prevRoute.id === r.id;
     var enteringVehicle = r.name === 'vehicle' && !samePage;
     prevRoute = r;
     if (!samePage) { S.q = ''; closeAllModals(); }
-    if (r.name !== 'profile' && currentUser()) S.pf = null;
-    else if (r.name === 'profile' && !samePage) S.pf = null; // świeży stan po wejściu na ekran wyboru
-    render();
+    render(true);
     if (!samePage) window.scrollTo(0, 0);
     if (enteringVehicle && backend()) {
       var v = findVehicle(r.id);
@@ -1236,6 +1789,7 @@
     if (!w) return;
     var i = stack.indexOf(w), from = w.phFrom;
     if (i >= 0) stack.splice(i, 1);
+    if (w.phClose) w.phClose(); // np. wyłączenie aparatu
     if (w.parentNode) w.parentNode.removeChild(w);
     if (!stack.length) document.body.style.overflow = document.body.style.paddingRight = '';
     if (!from) return;
@@ -1517,6 +2071,110 @@
   }
   function byId(list, el) { return list.filter(function (x) { return x.id === el.getAttribute('data-id'); })[0]; }
 
+  /* ---------- kontakt do właściciela pojazdu */
+  // Automatyczne SMS-y są przygotowane, ale wymagają płatnej bramki (sekret SMSAPI_TOKEN w repozytorium z danymi).
+  // Po jej wykupieniu ustaw true – przy pojeździe pojawi się wtedy zgoda na SMS.
+  var SMS_AUTO = false;
+  function normPhone(s) {
+    s = String(s || '').replace(/[\s().-]/g, '').replace(/^00/, '+');
+    if (/^\d{9}$/.test(s)) s = '+48' + s;
+    return /^\+\d{9,15}$/.test(s) ? s : '';
+  }
+  function showPhone(p) { return /^\+48\d{9}$/.test(p) ? p.slice(3).replace(/(\d{3})(?=\d)/g, '$1 ') : p; }
+  function smsHref(phone, text) { return 'sms:' + phone + (platform() === 'ios' ? '&' : '?') + 'body=' + encodeURIComponent(text); }
+  function contactButtons(v, r) {
+    var c = v.contact, a = '';
+    if (!c || r.kind === 'task') return '';
+    var text = REM.smsText(r);
+    if (c.phone) {
+      a += platform() === 'desktop'
+        ? '<button class="btn btn-sm" data-act="copy" data-text="' + esc(text) + '">' + icon('sms') + 'Kopiuj SMS</button>'
+        : '<a class="btn btn-sm" href="' + esc(smsHref(c.phone, text)) + '">' + icon('sms') + 'Wyślij SMS</a>';
+    }
+    if (c.email) {
+      a += '<a class="btn btn-sm" href="' + esc('mailto:' + encodeURIComponent(c.email).replace(/%40/g, '@') + '?subject=' + encodeURIComponent(v.name + ': ' + r.title) + '&body=' + encodeURIComponent(REM.mailText(r))) + '">' + icon('mail') + 'E-mail</a>';
+    }
+    return a;
+  }
+  function contactCard(v) {
+    var c = v.contact;
+    if (!c) return '';
+    return '<div class="card"><h3>Kontakt do właściciela</h3><div class="kv">' +
+      (c.name ? '<div class="k">Imię</div><div>' + esc(c.name) + '</div>' : '') +
+      (c.phone ? '<div class="k k-tap">Telefon</div><div><a class="num" href="tel:' + esc(c.phone) + '">' + esc(showPhone(c.phone)) + '</a></div>' : '') +
+      (c.email ? '<div class="k k-tap">E-mail</div><div><a href="mailto:' + esc(encodeURIComponent(c.email).replace(/%40/g, '@')) + '">' + esc(c.email) + '</a></div>' : '') +
+      (isLocal() ? '' : '<div class="k">Przypomnienia</div><div>' + (c.ok ? 'zgoda z ' + esc(dayOf(c.at)) : 'brak zgody') + '</div>') + '</div></div>';
+  }
+  function contactFields(c) {
+    c = c || {};
+    return '<fieldset class="fieldset"><legend>Kontakt do właściciela</legend>' +
+      '<label class="field"><span>Imię (opcjonalnie)</span><input id="v-cn" autocomplete="off" value="' + esc(c.name || '') + '"></label><div class="row">' +
+      '<label class="field"><span>Telefon</span><input id="v-cp" type="tel" inputmode="tel" autocomplete="off" value="' + esc(c.phone ? showPhone(c.phone) : '') + '" placeholder="np. 600 700 800"></label>' +
+      '<label class="field"><span>E-mail</span><input id="v-ce" type="email" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + esc(c.email || '') + '" placeholder="np. jan@example.com"></label></div>' +
+      '<p class="hint gap-bot">Przy terminach pojawi się przycisk z gotowym SMS-em lub e-mailem.</p>' +
+      (isLocal() ? '' : '<label class="check"><input type="checkbox" id="v-cok"' + (c.ok ? ' checked' : '') + '><span>Właściciel zgadza się na automatyczne przypomnienia e-mail' +
+        '<div class="small muted">14 dni przed terminem OC, przeglądu i serwisu oraz w dniu terminu. Działa, gdy w dzienniku włączono wysyłkę e-maili.</div></span></label>' +
+        (SMS_AUTO ? '<label class="check"><input type="checkbox" id="v-csms"' + (c.sms ? ' checked' : '') + '><span>Także automatyczny SMS</span></label>' : '')) + '</fieldset>';
+  }
+  // { contact } albo { error, id }
+  function readContact(w, old) {
+    old = old || {};
+    var name = $('#v-cn', w).value.trim(), rawPhone = $('#v-cp', w).value.trim(), email = $('#v-ce', w).value.trim();
+    var phone = normPhone(rawPhone), okEl = $('#v-cok', w), smsEl = $('#v-csms', w), ok = okEl ? okEl.checked : !!old.ok;
+    if (rawPhone && !phone) return { error: 'Numer telefonu wpisz w postaci 600 700 800 albo z numerem kraju, np. +49…', id: '#v-cp' };
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { error: 'Sprawdź adres e-mail właściciela.', id: '#v-ce' };
+    if (ok && !email && !(SMS_AUTO && phone)) return { error: 'Do automatycznych przypomnień potrzebny jest e-mail właściciela.', id: '#v-ce' };
+    if (!name && !phone && !email) return { contact: null };
+    var same = old.ok && old.email === email && old.phone === phone; // zgoda dotyczy konkretnego adresu i numeru
+    return { contact: { name: name, phone: phone, email: email, ok: ok, sms: smsEl ? smsEl.checked : !!old.sms, at: ok ? (same && old.at) || nowISO() : null, by: ok ? (same && old.by) || who() : '' } };
+  }
+
+  /* ---------- dane z dowodu rejestracyjnego */
+  function niceName(s) {
+    var b = brandOf({ name: s });
+    if (b && b.name.length >= s.length - 1) return b.name;
+    return s.split(' ').map(function (x) { return x.length <= 3 || /\d/.test(x) ? x : x.charAt(0) + x.slice(1).toLowerCase(); }).join(' ');
+  }
+  function scanSpecs(d) {
+    return [['Nr rej.', d.plate], ['VIN', d.vin], ['Rok produkcji', d.year], ['Pierwsza rejestracja', d.first ? fmtDate(d.first) : ''],
+      ['Pojemność silnika', d.engine ? fmtNum(d.engine) + ' cm³' : ''], ['Moc', d.power ? fmtNum(d.power) + ' kW (' + Math.round(d.power * 1.35962) + ' KM)' : ''],
+      ['Paliwo', d.fuel], ['Masa własna', d.mass ? fmtNum(d.mass) + ' kg' : '']].filter(function (s) { return s[1]; });
+  }
+  function scanInto(w, v, isNew) {
+    openScan({ title: 'Dowód rejestracyjny', format: 'Aztec',
+      hint: 'Skieruj aparat na kwadratowy kod w dowodzie. Odczyt odbywa się na tym urządzeniu, a dane właściciela (nazwisko, adres, PESEL) są pomijane.',
+      accept: function (text) { return window.PH_SKAN.vehicleData(text); },
+      bad: 'Tego kodu nie da się odczytać. Spróbuj jeszcze raz albo wpisz dane ręcznie.',
+      done: function (d) {
+        var box = $('#v-specs', w), specs = textToSpecs(box.value), added = [], vinOf = function (list) {
+          var s = list.filter(function (x) { return /^vin/i.test(x[0]); })[0];
+          return s ? s[1].replace(/\s/g, '').toUpperCase() : '';
+        };
+        var had = vinOf(specs);
+        if (had && d.vin && had !== d.vin && !confirm('Numer VIN z dowodu jest inny niż w dzienniku. Na pewno to dowód tego pojazdu?')) return;
+        var twin = d.vin && allVehicles().filter(function (x) { return x.id !== v.id && vinOf(x.specs || []) === d.vin; })[0];
+        scanSpecs(d).forEach(function (s) {
+          var i = specs.map(function (x) { return x[0].toLowerCase(); }).indexOf(s[0].toLowerCase());
+          if (i < 0) { specs.push(s); added.push(s[0]); } else if (!specs[i][1]) { specs[i][1] = s[1]; added.push(s[0]); }
+        });
+        box.value = specsToText(specs);
+        var name = $('#v-name', w);
+        if (!name.value.trim() && (d.make || d.model)) {
+          name.value = [d.make ? niceName(d.make) : '', d.model ? niceName(d.model) : '', d.year].filter(Boolean).join(' ');
+          added.unshift('nazwa');
+        }
+        if (isNew) {
+          $('#v-kind', w).value = d.kind;
+          $('#v-unit', w).value = d.kind === 'tractor' ? 'mth' : d.kind === 'trailer' ? 'none' : 'km';
+        }
+        var info = $('#v-scan-info', w);
+        info.innerHTML = '<p>' + (added.length ? 'Z dowodu dopisano: ' + esc(added.join(', ')) + '. Sprawdź dane i dopisz niżej daty OC i badania technicznego.' : 'W dzienniku są już wszystkie dane z dowodu.') + '</p>' +
+          (twin ? '<p class="err-text">' + (canSee(twin) ? 'Pojazd z tym numerem VIN jest już w dzienniku: ' + esc(twin.name) + '.' : 'Pojazd z tym numerem VIN jest już w dzienniku. Poproś konto serwis o przydzielenie go.') + '</p>' : '');
+        info.classList.remove('hidden');
+        info.scrollIntoView({ block: 'nearest' });
+      } });
+  }
+
   /* ---------- pojazd */
   function specsToText(specs) {
     return (specs || []).map(function (s) { return s[0] ? s[0] + ': ' + s[1] : s[1]; }).join('\n');
@@ -1537,7 +2195,9 @@
     };
     var html = sheetHead(isNew ? 'Nowy pojazd' : 'Dane pojazdu', isNew ? '' : v.name) +
       '<form id="v-form" novalidate>' +
-      '<label class="field"><span>Nazwa</span><input id="v-name" value="' + esc(v.name) + '" placeholder="np. Skoda Octavia 2019" data-autofocus></label>' +
+      '<button type="button" class="btn btn-block" id="v-scan">' + icon('camera') + (isNew ? 'Zeskanuj dowód rejestracyjny' : 'Uzupełnij z dowodu') + '</button>' +
+      '<div id="v-scan-info" class="notice hidden" role="status"></div><div class="gap-bot"></div>' +
+      '<label class="field"><span>Nazwa</span><input id="v-name" value="' + esc(v.name) + '" placeholder="np. Skoda Octavia 2019"' + (isNew ? '' : ' data-autofocus') + '></label>' +
       '<div class="field"><span>Kolor pojazdu</span><input id="v-color" type="color" aria-label="Dowolny kolor pojazdu" value="' + esc(normHex(v.color).toLowerCase()) + '">' +
       '<div class="swatches">' + PRESET_COLORS.map(function (c) {
         return '<button type="button" class="swatch' + (normHex(v.color) === c ? ' sel' : '') + '" data-color="' + c + '" style="background:' + c + '" aria-label="Kolor ' + c + '"></button>';
@@ -1557,9 +2217,10 @@
       '<fieldset class="fieldset"><legend>Badanie techniczne</legend><div class="row">' +
       '<label class="field"><span>Ważne do</span><input id="v-bt" type="date" value="' + esc(isFullDate(bt.until) ? bt.until : '') + '"></label>' +
       '<label class="field"><span>Notatka</span><input id="v-btn" value="' + esc(bt.note || '') + '"></label></div></fieldset>' +
+      contactFields(v.contact) +
       '<label class="field"><span>Notatki</span><textarea id="v-notes" class="ta-s">' + esc(v.notes || '') + '</textarea></label>' +
       '<div class="sheet-foot"><div id="v-err" class="notice err hidden" role="alert"></div><div class="actions">' +
-      (!isNew ? '<button type="button" class="btn btn-danger" id="v-del" aria-label="Usuń pojazd">' + icon('trash') + 'Usuń</button>' : '') +
+      (!isNew && currentUser().serwis ? '<button type="button" class="btn btn-danger" id="v-del" aria-label="Usuń pojazd">' + icon('trash') + 'Usuń</button>' : '') +
       '<button type="button" class="btn" data-close>Anuluj</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div></div>' +
       '</form>';
     var w = openModal(html, {
@@ -1575,6 +2236,7 @@
         };
         colorIn.addEventListener('input', function () { setColor(colorIn.value); });
         $$('.swatch', w).forEach(function (s) { s.addEventListener('click', function () { setColor(s.getAttribute('data-color')); }); });
+        $('#v-scan', w).addEventListener('click', function () { scanInto(w, v, isNew); });
         var del = $('#v-del', w);
         if (del) del.addEventListener('click', function () {
           var ans = prompt('Usunięcie pojazdu skasuje też całą jego historię napraw i zadania.\nAby potwierdzić, wpisz: USUŃ');
@@ -1588,7 +2250,10 @@
           ev.preventDefault();
           var name = $('#v-name', w).value.trim();
           var err = $('#v-err', w);
-          if (!name) { err.textContent = 'Podaj nazwę pojazdu.'; err.classList.remove('hidden'); $('#v-name', w).focus(); return; }
+          var stop = function (m, id) { err.textContent = m; err.classList.remove('hidden'); $(id, w).focus(); };
+          if (!name) return stop('Podaj nazwę pojazdu.', '#v-name');
+          var con = readContact(w, v.contact);
+          if (con.error) return stop(con.error, con.id);
           var num = function (id) { var n = parseNum($(id, w).value); return n == null || isNaN(n) ? null : n; };
           var fields = {
             name: name,
@@ -1600,6 +2265,7 @@
             warn: num('#v-warn'),
             insurance: { until: $('#v-oc', w).value || '', note: $('#v-ocn', w).value.trim() },
             inspection: { until: $('#v-bt', w).value || '', note: $('#v-btn', w).value.trim() },
+            contact: con.contact,
             notes: $('#v-notes', w).value.trim()
           };
           if (isNew) {
@@ -1624,45 +2290,28 @@
   }
 
   /* ---------- ustawienia */
-  // lista osób z przyciskiem „Usuń” – pokazywana tylko kontu „Kacpo Serwis”
-  function renderPeopleAdmin(me) {
-    var users = data().users.slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'pl'); });
-    return '<div class="card"><h3>Osoby w dzienniku</h3>' +
-      '<p class="small muted">Usunięcie osoby nie kasuje jej wpisów ani pojazdów – znika tylko z listy „Kim jesteś?”.</p>' +
-      '<div class="ulist urows">' + users.map(function (u) {
-        var isMe = u.id === me.id;
-        return '<div class="upick urow' + (isMe ? ' me' : '') + '">' +
-          '<span class="uav' + (u.serwis ? ' serwis' : '') + '">' + (u.serwis ? icon('wrench') : esc(initial(u.name))) + '</span>' +
-          '<span class="upick-body"><span class="upick-name">' + esc(u.name) + '</span>' +
-          '<span class="upick-sub">' + esc(userSummary(u)) + (isMe ? ' · to Ty' : '') + '</span></span>' +
-          (isMe ? '' : '<button type="button" class="btn btn-sm btn-danger urow-del" data-uid="' + esc(u.id) + '" aria-label="Usuń osobę ' + esc(u.name) + '">' + icon('trash') + 'Usuń</button>') +
-          '</div>';
-      }).join('') + '</div></div>';
-  }
   function openSettings() {
-    var n = S.pending.length, me = currentUser();
+    var n = S.pending.length, me = currentUser(), local = isLocal();
     var notifState = !('Notification' in window) ? 'unsupported' : Notification.permission;
     var html = sheetHead('Ustawienia', 'Petrolheads ' + APP_VERSION) +
-      '<div class="notice' + (S.status === 'error' ? ' err' : '') + '">' +
+      (local ? '<div class="notice"><h3>Dziennik na tym urządzeniu</h3><p class="muted small">Dane są zapisane tylko tutaj i nie wychodzą do internetu. Rób co jakiś czas kopię do pliku.</p></div>'
+        : '<div class="notice' + (S.status === 'error' ? ' err' : '') + '">' +
       '<h3>Synchronizacja</h3>' + (TEST_SEED ? '<p class="small">Tryb testowy – zapis tylko w tej przeglądarce.</p>' : '') +
       '<p class="muted small num">Dane: ' + esc(TEST_SEED ? TEST_SEED : S.cfg.repo) + '<br>Ostatnia synchronizacja: ' + esc(fmtDateTime(S.lastSync)) +
       '<br>Zmiany czekające na wysłanie: ' + n + '</p>' +
       '<p class="muted small">Twoje zmiany wysyłają się od razu, a zmiany innych osób pojawiają się same (sprawdzanie co ' + Math.round(POLL_MS / 1000) + ' s, gdy aplikacja jest otwarta, i zawsze po jej włączeniu).</p>' +
       (S.error ? '<p class="small err-text">' + esc(errorText(S.error)) + '</p>' : '') +
-      '<div class="actions"><button class="btn btn-sm" id="st-sync">' + icon('sync') + 'Synchronizuj teraz</button></div></div>' +
+      '<div class="actions"><button class="btn btn-sm" id="st-sync">' + icon('sync') + 'Synchronizuj teraz</button></div></div>') +
       '<div class="card"><h3>Aktualizacja aplikacji</h3><p class="small muted num" id="st-ver" role="status">' +
       (S.update ? 'Jest nowa wersja ' + esc(S.update) + ' (masz ' + APP_VERSION + ').' : 'Masz wersję ' + APP_VERSION + '. Gdy pojawi się nowa, aplikacja da Ci znać.') + '</p>' +
       '<div class="actions"><button class="btn btn-sm' + (S.update ? ' btn-car' : '') + '" id="st-update">' + icon('download') + 'Aktualizuj</button></div></div>' +
-      (me ? '<div class="card"><h3>Osoba</h3><p>Jesteś: <b>' + esc(me.name) + '</b></p>' +
-        '<p class="small muted">' + esc(userSummary(me)) + '. ' +
-        (me.serwis ? 'Widzisz i edytujesz wszystkie pojazdy.' : 'Widzisz i edytujesz tylko swoje pojazdy.') + '</p>' +
-        '<div class="actions"><button class="btn btn-sm" id="st-mine">' + icon('check') + 'Moje pojazdy</button>' +
-        '<button class="btn btn-sm" id="st-switch">Zmień osobę</button></div></div>' : '') +
-      (isAdmin(me) ? renderPeopleAdmin(me) : '') +
-      (!TEST_SEED ? '<form id="st-form" class="card" novalidate><h3>Połączenie</h3>' +
-        '<label class="field"><span>Nowy klucz dostępu</span><input id="st-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"><div class="hint">Zostaw puste, żeby nie zmieniać.</div></label>' +
-        '<label class="field"><span>Repozytorium z danymi</span><input id="st-repo" autocapitalize="off" spellcheck="false" value="' + esc(S.cfg.repo) + '"></label>' +
-        '<button class="btn btn-block" type="submit">' + icon('check') + 'Zapisz ustawienia</button></form>' : '') +
+      (me ? '<div class="card"><h3>Konto</h3><p>Jesteś: <b>' + esc(me.name) + '</b> <span class="muted small">(' + esc(userSummary(me)) + ')</span></p>' +
+        '<div class="actions"><a class="btn btn-sm" href="#/konto">' + icon('user') + (local ? 'Moje konto' : 'Konto i urządzenia') + '</a>' +
+        (me.serwis && !local ? '<a class="btn btn-sm" href="#/osoby">' + icon('users') + 'Osoby</a>' : '') + '</div></div>' : '') +
+      (S.cfg.token && !TEST_SEED && !local && ((me && me.serwis) || authBroken()) ? '<details' + (authBroken() ? ' open' : '') + '><summary>Klucz do dziennika</summary><form id="st-form" class="card" novalidate>' +
+        '<p class="small muted">Wpisz nowy klucz, gdy poprzedni wygasł. Pozostałe urządzenia połączysz potem kodem.</p>' +
+        '<label class="field gap-top"><span>Nowy klucz dostępu</span><input id="st-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>' +
+        '<button class="btn btn-block" type="submit">' + icon('check') + 'Zapisz klucz</button></form></details>' : '') +
       '<div class="card"><h3>Powiadomienia</h3><p class="small muted">' +
       (notifState === 'granted' ? 'Włączone – raz dziennie, przy otwarciu aplikacji, dostaniesz powiadomienie o zbliżających się terminach. Powiadomimy Cię też o nowej wersji aplikacji.' :
         notifState === 'denied' ? 'Zablokowane w ustawieniach przeglądarki.' :
@@ -1671,14 +2320,15 @@
       '<p class="small muted">Terminy z datą (OC, przegląd, serwis) możesz też dodać do kalendarza w telefonie – przycisk „Do kalendarza” przy terminach pojazdu.</p>' +
       (notifState === 'default' ? '<div class="actions"><button class="btn btn-sm" id="st-notif">Włącz powiadomienia</button></div>' : '') + '</div>' +
       '<div class="card"><h3>Na ekran początkowy</h3><p class="small muted">Android / Windows (Chrome, Edge): menu ⋮ → „Zainstaluj aplikację” lub „Dodaj do ekranu głównego”.<br>iPhone (Safari): przycisk Udostępnij → „Do ekranu początkowego”.<br>Windows 7: użyj Chrome 109 lub Firefox 115 ESR.</p></div>' +
-      '<div class="card"><h3>Kopia danych</h3><div class="actions">' +
-      '<button class="btn btn-sm" id="st-export">' + icon('download') + 'Pobierz kopię</button>' +
-      '<button class="btn btn-sm" id="st-import">Wczytaj z pliku…</button></div></div>' +
-      (!TEST_SEED ? '<div class="actions"><button class="btn btn-danger btn-block" id="st-logout">Odłącz to urządzenie</button></div>' : '');
+      '<div class="card"><h3>Kopia danych</h3><p class="small muted">Plik z pojazdami, wpisami i zadaniami' + (me && !me.serwis ? ' (Twoje pojazdy)' : '') + ', bez haseł.</p><div class="actions">' +
+      '<button class="btn btn-sm" data-act="export">' + icon('download') + 'Pobierz kopię</button>' +
+      (me && me.serwis ? '<button class="btn btn-sm" id="st-import">Wczytaj z pliku…</button>' : '') + '</div></div>' +
+      (!TEST_SEED ? '<div class="actions"><button class="btn btn-danger btn-block" data-act="unlink">' + (local ? 'Usuń dziennik z tego urządzenia' : 'Odłącz to urządzenie') + '</button></div>' : '');
     openModal(html, {
       style: carVars(ACCENT),
       onMount: function (w) {
-        $('#st-sync', w).addEventListener('click', function () { closeModal(w); sync().then(function () { toast(S.status === 'ok' ? 'Zsynchronizowano ✓' : errorText(S.error)); }); });
+        var sb = $('#st-sync', w);
+        if (sb) sb.addEventListener('click', function () { closeModal(w); sync().then(function () { toast(S.status === 'ok' ? 'Zsynchronizowano ✓' : errorText(S.error)); }); });
         var up = $('#st-update', w), ver = $('#st-ver', w);
         up.addEventListener('click', function () {
           up.disabled = true;
@@ -1692,35 +2342,15 @@
             ver.textContent = 'Nie udało się sprawdzić. Potrzebny jest internet, spróbuj za chwilę.';
           });
         });
-        var mine = $('#st-mine', w), sw = $('#st-switch', w);
-        if (mine) mine.addEventListener('click', function () { closeModal(w); location.hash = '#/profil'; });
-        if (sw) sw.addEventListener('click', function () { closeModal(w); location.hash = '#/profil/kto'; });
-        $$('.urow-del', w).forEach(function (b) {
-          b.addEventListener('click', function () {
-            var u = findUser(b.getAttribute('data-uid'));
-            if (!u || !isAdmin(currentUser()) || u.id === S.cfg.userId) return;
-            if (!confirm('Usunąć osobę „' + u.name + '”?\n\nZniknie z listy „Kim jesteś?”. Wpisy i pojazdy zostają w dzienniku. Na jej urządzeniu aplikacja poprosi o ponowny wybór osoby.')) return;
-            commit({ t: 'user.del', id: u.id, name: u.name });
-            var row = b.closest('.urow');
-            if (row && row.parentNode) row.parentNode.removeChild(row);
-            toast('Usunięto osobę: ' + u.name);
-          });
-        });
         var stf = $('#st-form', w);
         if (stf) stf.addEventListener('submit', function (ev) {
           ev.preventDefault();
-          var tok = $('#st-token', w), repo = $('#st-repo', w);
-          var changed = false;
-          if (tok && tok.value.trim()) { S.cfg.token = tok.value.trim(); changed = true; }
-          if (repo && repo.value.trim() && repo.value.trim() !== S.cfg.repo) {
-            S.cfg.repo = repo.value.trim(); changed = true;
-            S.base = null; S.sha = null; S.missing = false; persist();
-          }
-          saveCfg();
+          var tok = $('#st-token', w).value.trim();
+          if (!tok) { $('#st-token', w).focus(); return; }
+          S.cfg.token = tok; saveCfg();
           closeModal(w);
-          recompute(); render();
-          toast('Zapisano ustawienia ✓');
-          if (changed) sync();
+          toast('Zapisano klucz, sprawdzam połączenie…');
+          sync().then(function () { toast(S.status === 'ok' ? 'Połączono ✓' : errorText(S.error), 5000); });
         });
         var nb = $('#st-notif', w);
         if (nb) nb.addEventListener('click', function () {
@@ -1729,16 +2359,8 @@
             if (p === 'granted') { store.del('notified'); toast('Powiadomienia włączone ✓'); maybeNotify(); }
           });
         });
-        $('#st-export', w).addEventListener('click', exportData);
-        $('#st-import', w).addEventListener('click', function () { closeModal(w); importData(); });
-        var lo = $('#st-logout', w);
-        if (lo) lo.addEventListener('click', function () {
-          var msg = S.pending.length ? 'Uwaga: ' + S.pending.length + ' zmian nie zostało jeszcze wysłanych i przepadną.\n' : '';
-          if (!confirm(msg + 'Odłączyć to urządzenie? Klucz i kopia danych zostaną usunięte z tego urządzenia (dane w internecie zostają).')) return;
-          ['cfg', 'base', 'sha', 'pending', 'lastSync', 'notified'].forEach(store.del);
-          location.hash = '#/';
-          location.reload();
-        });
+        var im = $('#st-import', w);
+        if (im) im.addEventListener('click', function () { closeModal(w); importData(); });
       }
     });
   }
@@ -1752,8 +2374,18 @@
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.parentNode.removeChild(a); }, 1000);
   }
+  // Kopia zawiera tylko dane dziennika – bez haseł, urządzeń i kodów; osoba bez roli serwis dostaje swoje pojazdy.
   function exportData() {
-    download('petrolheads-kopia-' + todayISO() + '.json', JSON.stringify(data(), null, 1), 'application/json');
+    var d = clone(data()), me = currentUser();
+    if (me && !me.serwis) {
+      d.vehicles = d.vehicles.filter(canSee);
+      ['entries', 'tasks'].forEach(function (k) { d[k] = d[k].filter(function (x) { return canSeeId(x.vehicleId); }); });
+    }
+    ['users', 'devices', 'pairs', 'change'].forEach(function (k) { delete d[k]; });
+    store.set('backup', nowISO());
+    download('petrolheads-kopia-' + todayISO() + '.json', JSON.stringify(d, null, 1), 'application/json');
+    toast('Pobrano kopię ✓');
+    render();
   }
   function importData() {
     var inp = document.createElement('input');
@@ -1767,9 +2399,11 @@
         try {
           var d = JSON.parse(rd.result);
           if (!d || !Array.isArray(d.vehicles)) throw new Error('To nie jest plik z danymi dziennika.');
-          var cnt = d.vehicles.length + ' pojazdów, ' + (d.entries || []).length + ' wpisów, ' + (d.tasks || []).length + ' zadań';
+          var count = function (n, a, b, c) { return n + ' ' + plural(n, a, b, c); };
+          var cnt = [count(d.vehicles.length, 'pojazd', 'pojazdy', 'pojazdów'), count((d.entries || []).length, 'wpis', 'wpisy', 'wpisów'), count((d.tasks || []).length, 'zadanie', 'zadania', 'zadań')].join(', ');
           var hasData = data().vehicles.length > 0;
-          if (hasData && !confirm('Wczytać plik (' + cnt + ')?\nObecne dane w dzienniku zostaną ZASTĄPIONE dla wszystkich.')) return;
+          ['users', 'devices', 'pairs', 'change'].forEach(function (k) { delete d[k]; }); // konta i urządzenia zostają takie, jak są
+          if (hasData && !confirm('Wczytać plik (' + cnt + ')?\nObecne pojazdy, wpisy i zadania zostaną ZASTĄPIONE' + (isLocal() ? '.' : ' dla wszystkich. Konta zostają bez zmian.'))) return;
           commit({ t: 'replace', data: d });
           toast('Wczytano: ' + cnt);
         } catch (e) { alert('Nie udało się wczytać pliku: ' + e.message); }
@@ -1830,7 +2464,7 @@
     updating = true;
     var label = btn && btn.innerHTML, sw = navigator.serviceWorker;
     if (btn) { btn.disabled = true; btn.textContent = 'Aktualizuję…'; }
-    Promise.all(['./', 'index.html', 'styles.css', 'logos.js', 'app.js'].map(function (u) {
+    Promise.all(['./', 'index.html', 'styles.css', 'logos.js', 'reminders.js', 'konto.js', 'skan.js', 'app.js'].map(function (u) {
       return fetch(u, { cache: 'reload' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
     })).then(function () {
       if (!sw || !sw.getRegistration) return;
@@ -1918,13 +2552,33 @@
       var r = remindersFor(v).filter(function (x) { return x.kind === kind && (kind !== 'service' || x.entry.id === id); })[0];
       if (r && r.date) download('przypomnienie-' + v.id + '.ics', makeIcs(r), 'text/calendar');
     },
-    'pf-user': function (el) { var u = findUser(el.getAttribute('data-id')); if (u) becomeUser(u); },
-    'pf-back': function () {
-      var dr = S.pf && S.pf.draft;
-      S.pf = { step: 'who', name: dr && dr.isNew ? dr.name : '' };
-      render(); window.scrollTo(0, 0);
+    'pass-eye': function (el) {
+      var i = document.getElementById(el.getAttribute('data-id')), show = i.type === 'password';
+      i.type = show ? 'text' : 'password';
+      el.setAttribute('aria-pressed', String(show));
+      el.setAttribute('aria-label', show ? 'Ukryj hasło' : 'Pokaż hasło');
+      i.focus();
     },
-    'pf-save': function () { saveProfile(); },
+    unlink: function () { unlinkDevice(); },
+    logout: function () { logout(); },
+    password: function () { openPassword(); },
+    'name-edit': function () { openName(); },
+    'account-del': function () { deleteAccount(); },
+    'claim-serwis': function () { commit({ t: 'user.patch', id: S.cfg.userId, fields: { serwis: true } }); toast('Twoje konto ma teraz rolę serwis ✓'); },
+    'code-device': function () { openCode('device', currentUser()); },
+    'code-reset': function (el) { openCode('reset', findUser(el.getAttribute('data-id'))); },
+    'user-del': function (el) { deleteUser(el.getAttribute('data-id')); },
+    'device-off': function (el) {
+      var x = one(data().devices, el.getAttribute('data-id'));
+      if (!x || !confirm('Odłączyć urządzenie „' + x.name + '”? Dziennik zniknie z niego przy najbliższym połączeniu z internetem.')) return;
+      commit({ t: 'device.off', id: x.id, name: x.name });
+      toast('Odłączono: ' + x.name);
+    },
+    'scan-qr': function () { scanQr(); },
+    'join-reset': function () { S.join = null; render(true); },
+    'join-copy': function () { if (S.join && S.join.blob) copyText(appUrl() + '#/polacz/' + S.join.blob, 'Skopiowano link ✓'); },
+    copy: function (el) { copyText(el.getAttribute('data-text'), 'Skopiowano ✓'); },
+    'export': function () { exportData(); },
     'import': function () { importData(); },
     update: function (el) { applyUpdate(el); },
     'update-hide': function () { S.updateHide = S.update; render(); },
@@ -1950,56 +2604,19 @@
       var v = findVehicle(t.getAttribute('data-v')), box = $('#hist-list');
       if (v && box) box.innerHTML = historyList(v, data().entries.filter(function (x) { return x.vehicleId === v.id; }));
     }
-    // ekran wyboru osoby / pojazdów: zapamiętujemy wpisane wartości, bo synchronizacja w tle może przerysować stronę
-    if (t.id === 'pf-name' && S.pf) S.pf.name = t.value;
-    if (t.id === 'pf-dname' && S.pf && S.pf.draft) S.pf.draft.name = t.value;
   });
   document.addEventListener('change', function (e) {
-    var t = e.target, dr = S.pf && S.pf.draft;
-    if (!t || !dr) return;
-    if (t.classList && t.classList.contains('pf-v')) {
-      dr.vehicles = (dr.vehicles || []).filter(function (id) { return id !== t.value; });
-      if (t.checked) dr.vehicles.push(t.value);
-    } else if (t.id === 'pf-serwis') {
-      dr.serwis = t.checked;
-      var box = $('.vpicks');
-      if (box) box.classList.toggle('off', t.checked);
-    }
+    var t = e.target, box = $('.vpicks');
+    if (t && t.id === 'pf-serwis' && box) box.classList.toggle('off', t.checked);
   });
+  var FORMS = { 'new-form': createLocal, 'key-form': connectKey, 'first-form': firstAccount, 'login-form': doLogin, 'rescue-form': rescue,
+    'join-form': doJoin, 'joinpass-form': joinPass, 'person-form': savePerson };
   document.addEventListener('submit', function (e) {
-    if (e.target && e.target.id === 'pf-who-form') {
-      e.preventDefault();
-      var name = $('#pf-name').value.trim();
-      if (!name) { $('#pf-err').textContent = 'Wpisz imię.'; $('#pf-name').focus(); return; }
-      var ex = userByName(name);
-      if (ex) { becomeUser(ex); return; } // ta osoba już jest – po prostu nią zostajemy
-      S.pf = { step: 'cars', from: 'who', draft: { id: uid(), name: name, vehicles: [], serwis: false, isNew: true } };
-      render(); window.scrollTo(0, 0);
-      return;
-    }
-    if (!e.target || e.target.id !== 'setup-form') return;
+    var fn = e.target && FORMS[e.target.id];
+    if (!fn) return;
     e.preventDefault();
-    var f = e.target, errBox = $('#s-err');
-    var tok = $('#s-token').value.trim(), repo = ($('#s-repo').value || DEFAULT_REPO).trim();
-    if (!tok) { errBox.textContent = 'Wpisz klucz dostępu.'; errBox.classList.remove('hidden'); return; }
-    var btn = f.querySelector('button[type="submit"]');
-    btn.disabled = true; btn.textContent = 'Łączenie…';
-    S.cfg = { who: S.cfg.who || '', userId: S.cfg.userId || '', token: tok, repo: repo };
-    GitHubBackend.get().then(function (r) {
-      saveCfg();
-      if (r.missing) { S.missing = true; S.base = null; S.sha = null; }
-      else if (!r.unchanged) { S.missing = false; S.base = r.data; S.sha = r.sha; }
-      lastPull = Date.now();
-      S.lastSync = nowISO(); store.set('lastSync', S.lastSync);
-      S.status = 'ok';
-      persist(); recompute(); render();
-      toast('Połączono ✓');
-    }, function (err) {
-      S.cfg.token = '';
-      errBox.textContent = errorText(err);
-      errBox.classList.remove('hidden');
-      btn.disabled = false; btn.textContent = 'Połącz';
-    });
+    var b = e.target.querySelector('button[type="submit"]');
+    if (!b || !b.disabled) fn(e.target);
   });
 
   window.addEventListener('hashchange', onRoute);
@@ -2025,9 +2642,10 @@
   window.addEventListener('storage', function (e) {
     if (!e.key || e.key.indexOf(NS) !== 0) return;
     var k = e.key.slice(NS.length);
-    if (k !== 'base' && k !== 'sha' && k !== 'pending') return;
+    if (k !== 'base' && k !== 'sha' && k !== 'pending' && k !== 'cfg') return;
     clearTimeout(storageTimer);
     storageTimer = setTimeout(function () {
+      S.cfg = store.get('cfg', null) || { token: '', repo: '', who: '' }; // także wylogowanie i odłączenie w drugiej karcie
       S.base = store.get('base', null); S.sha = store.get('sha', null); S.pending = store.get('pending', []);
       recompute(); render();
     }, 60);
@@ -2051,6 +2669,8 @@
   recompute();
   onRoute();
   if (backend()) sync();
+  var bye = store.get('bye', '');
+  if (bye) { store.del('bye'); toast(bye, 6000); }
   var prevVer = store.get('ver', null);
   if (prevVer !== APP_VERSION) store.set('ver', APP_VERSION);
   if (prevVer && backend() && newerThan(APP_VERSION, prevVer)) {

@@ -1,8 +1,10 @@
 {
   "name": "Petrolheads – dziennik napraw",
   "short_name": "Petrolheads",
-  "description": "Rodzinny dziennik napraw i serwisów samochodów",
+  "description": "Dziennik napraw, przeglądów i terminów Twoich pojazdów",
   "lang": "pl",
+  "id": "./",
+  "categories": ["utilities", "productivity"],
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

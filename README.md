@@ -1,57 +1,53 @@
-# Petrolheads – rodzinny dziennik napraw
+# Petrolheads – dziennik napraw
 
-Aplikacja internetowa do prowadzenia historii napraw i serwisów samochodów, wspólna dla całej rodziny.
-Działa w telefonie (Android, iPhone) i na komputerze z Windows 7 lub nowszym, w przeglądarce
-(na Windows 7: Chrome 109 albo Firefox 115 ESR). Można ją „zainstalować” jak zwykłą aplikację.
+Aplikacja internetowa do prowadzenia historii napraw, przeglądów i terminów pojazdów: dla majsterkowiczów,
+rodzin i małych warsztatów. Działa w telefonie (Android, iPhone) i na komputerze z Windows 7 lub nowszym,
+w przeglądarce (na Windows 7: Chrome 109 albo Firefox 115 ESR). Można ją zainstalować jak zwykłą aplikację.
 
 ## Co potrafi
 
-- historia napraw każdego pojazdu (data, przebieg, co było zrobione, uwagi),
-- po wejściu w pojazd pyta o aktualny przebieg i ostrzega, gdy zbliża się serwis
-  (domyślnie 1500 km / 10 motogodzin przed terminem),
-- przypomnienia o serwisie według przebiegu albo daty oraz o OC i badaniu technicznym (30 dni wcześniej),
-- lista „Do zrobienia” z kolorami statusów (pilne, do kupienia, do montażu…),
-- kolor szczegółów w aplikacji = kolor pojazdu,
-- synchronizacja przez internet między wszystkimi telefonami i komputerami,
-  działa też bez internetu (zmiany wyślą się same, gdy połączenie wróci),
-- terminy można dodać do kalendarza w telefonie (plik .ics z alarmem tydzień wcześniej).
+- historia napraw każdego pojazdu (data, przebieg, co było zrobione, uwagi) i lista „Do zrobienia”,
+- przypomnienia o serwisie według przebiegu albo daty oraz o OC i badaniu technicznym,
+- prywatne konta z hasłem i dwie role: **serwis** (wszystkie pojazdy, osoby i role) oraz zwykły użytkownik
+  (tylko swoje pojazdy),
+- łączenie dowolnej liczby urządzeń jednorazowym kodem QR albo linkiem i osobnym hasłem kodu,
+- dodawanie pojazdu przez zeskanowanie dowodu rejestracyjnego; odczyt odbywa się tylko na urządzeniu,
+  a imię, nazwisko, PESEL i adres są od razu odrzucane,
+- kontakt do właściciela pojazdu z gotowym SMS-em lub e-mailem o terminie,
+- praca bez internetu: zmiany wyślą się same, gdy połączenie wróci,
+- kopia do pliku, terminy do kalendarza (.ics), aktualizacja jednym przyciskiem.
 
 ## Gdzie są dane
 
-To repozytorium zawiera tylko **kod** aplikacji (jest publiczne, żeby działało przez GitHub Pages).
-Dane dziennika leżą w pliku `dane.json` w osobnym, **prywatnym** repozytorium
-(domyślnie `gasparakr-ops/petrolheads-dane`). Aplikacja czyta je i zapisuje przez GitHub API,
-używając klucza dostępu (fine-grained personal access token) wpisanego raz na każdym urządzeniu.
-Każda zmiana to osobny commit w repozytorium z danymi – widać, kto i kiedy coś zmienił,
-i zawsze można wrócić do starszej wersji.
+To repozytorium zawiera tylko **kod** aplikacji. Dziennik może być zapisany w dwóch miejscach:
 
-## Konfiguracja (raz)
+- **tylko na urządzeniu** – tak działa „Załóż nowy dziennik”; dane nie wychodzą do internetu,
+- **w osobnym, prywatnym repozytorium GitHuba** (plik `dane.json`) – wtedy ten sam dziennik widać na wielu
+  urządzeniach. Każda zmiana to osobny commit, więc zawsze można wrócić do starszej wersji.
 
-1. **Prywatne repozytorium na dane** – utwórz repozytorium `petrolheads-dane` (Private)
-   i wgraj do niego plik `dane.json`.
-2. **Klucz dostępu** – <https://github.com/settings/personal-access-tokens/new>
-   - Token name: np. `petrolheads-rodzina`
-   - Expiration: najdłużej, jak się da (albo „No expiration”)
-   - Repository access: *Only select repositories* → `petrolheads-dane`
-   - Permissions → Repository permissions → **Contents: Read and write**
-   - Generate token i skopiuj go (zaczyna się od `github_pat_`).
-3. **GitHub Pages** – w tym repozytorium: Settings → Pages → Source: *Deploy from a branch*,
-   Branch: `main`, folder `/ (root)`. Aplikacja będzie pod adresem
-   `https://gasparakr-ops.github.io/petrolheads/`.
+Kont i ról wewnątrz jednego dziennika pilnuje aplikacja, a nie serwer. To dobre rozwiązanie dla osób, które
+sobie ufają. Kto ma klucz do repozytorium i wiedzę techniczną, może zobaczyć cały dziennik. Osobne dzienniki
+są od siebie naprawdę oddzielone, bo mają osobne repozytoria i klucze.
 
-## Na telefonie / komputerze rodziców
+## Nowy dziennik wspólny dla kilku urządzeń
 
-1. Otwórz adres aplikacji.
-2. Wpisz swoje imię (np. „Mama”) i klucz dostępu → **Połącz**.
-3. Dodaj do ekranu głównego:
-   - Android (Chrome): menu ⋮ → „Zainstaluj aplikację” / „Dodaj do ekranu głównego”,
-   - iPhone (Safari): Udostępnij → „Do ekranu początkowego”,
-   - Windows (Chrome/Edge): ikona instalacji na pasku adresu.
+1. Utwórz na GitHubie **prywatne** repozytorium na dane, np. `moj-dziennik`, z dowolnym plikiem (choćby README).
+2. Utwórz klucz: <https://github.com/settings/personal-access-tokens/new>
+   - Repository access: *Only select repositories* → tylko to repozytorium,
+   - Permissions → Repository permissions → **Contents: Read and write**.
+3. W aplikacji: **Zaloguj się** → wpisz repozytorium i klucz → załóż pierwsze konto (dostaje rolę serwis).
+4. Kolejne urządzenia i osoby dodawaj już kodem: **Konto** → „Dodaj moje urządzenie” albo **Osoby** → „Zaproś osobę”.
 
-Klucz daje dostęp tylko do repozytorium z danymi. Jeśli telefon zginie, wystarczy usunąć klucz
-na GitHubie i wygenerować nowy.
+Zgubiony telefon odłącz na liście urządzeń i dodatkowo usuń klucz na GitHubie, bo był zapisany na tym telefonie.
+
+## Instalacja na telefonie i komputerze
+
+- Android (Chrome): menu ⋮ → „Zainstaluj aplikację”,
+- iPhone (Safari): Udostępnij → „Do ekranu początkowego”,
+- Windows (Chrome, Edge): ikona instalacji na pasku adresu.
 
 ## Dla programisty
 
-Czysty HTML/CSS/JS bez budowania i bez zależności. Tryb testowy bez GitHuba:
-`index.html?test=ścieżka/do/dane.json` – „serwer” udawany w localStorage przeglądarki.
+Czysty HTML, CSS i JavaScript bez budowania. Biblioteki innych autorów (odczyt i rysowanie kodów, czcionki)
+i ich licencje są w pliku [LICENCJE.txt](LICENCJE.txt).
+Tryb testowy bez GitHuba: `index.html?test=ścieżka/do/dane.json` – „serwer” udawany w pamięci przeglądarki.

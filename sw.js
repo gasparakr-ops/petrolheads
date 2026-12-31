@@ -1,12 +1,13 @@
 /* Service worker: aplikacja otwiera się też bez internetu.
    Najpierw sieć (żeby zawsze była najnowsza wersja), a gdy jej brak – kopia z pamięci.
    Zapytań do GitHub API nie dotyka – nimi zarządza app.js. */
-var VERSION = '1.6.0'; // zawsze taki sam numer jak APP_VERSION w app.js – po nim aplikacja poznaje, że jest nowa wersja
+var VERSION = '2.0.0'; // zawsze taki sam numer jak APP_VERSION w app.js – po nim aplikacja poznaje, że jest nowa wersja
 var CACHE = 'petrolheads-' + VERSION;
-var SHELL = ['./', 'index.html', 'styles.css', 'logos.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
+var SHELL = ['./', 'index.html', 'styles.css', 'logos.js', 'reminders.js', 'konto.js', 'app.js', 'skan.js', 'qrcode.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'barlow-condensed-latin-800-normal.woff2', 'barlow-condensed-latin-ext-800-normal.woff2',
   'barlow-latin-400-normal.woff2', 'barlow-latin-ext-400-normal.woff2', 'barlow-latin-600-normal.woff2', 'barlow-latin-ext-600-normal.woff2'];
 
+// czytnik kodów (1 MB) trafia do pamięci dopiero przy pierwszym skanowaniu: zxing.js, zxing_reader.wasm
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL.map(function (u) { return new Request(u, { cache: 'reload' }); })); }).then(function () { return self.skipWaiting(); }));
 });
