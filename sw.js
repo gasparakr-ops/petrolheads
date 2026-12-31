@@ -1,7 +1,7 @@
 /* Service worker: aplikacja otwiera się też bez internetu.
    Najpierw sieć (żeby zawsze była najnowsza wersja), a gdy jej brak – kopia z pamięci.
    Zapytań do GitHub API nie dotyka – nimi zarządza app.js. */
-var VERSION = '2.1.0'; // zawsze taki sam numer jak APP_VERSION w app.js – po nim aplikacja poznaje, że jest nowa wersja
+var VERSION = '2.3.0'; // zawsze taki sam numer jak APP_VERSION w app.js – po nim aplikacja poznaje, że jest nowa wersja
 var CACHE = 'petrolheads-' + VERSION;
 var SHELL = ['./', 'index.html', 'styles.css', 'logos.js', 'reminders.js', 'konto.js', 'app.js', 'skan.js', 'qrcode.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'barlow-condensed-latin-800-normal.woff2', 'barlow-condensed-latin-ext-800-normal.woff2',

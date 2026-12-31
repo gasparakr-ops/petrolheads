@@ -23,7 +23,7 @@
   }
   var REM = window.PH_REM, K = window.PH_KONTO;
 
-  var APP_VERSION = '2.1.0'; // przy nowej wersji zmień też VERSION w sw.js
+  var APP_VERSION = '2.3.0'; // przy nowej wersji zmień też VERSION w sw.js
   var DATA_PATH = 'dane.json';
   var POLL_MS = 15000; // jak często sprawdzać zmiany innych osób, gdy aplikacja jest na ekranie
   var params = new URLSearchParams(location.search);
@@ -80,6 +80,7 @@
   var CODE_MINUTES = { device: 10, invite: 24 * 60, reset: 24 * 60 };
   var MIN_PASS = 6;
   var BACKUP_DAYS = 30;
+  var CONTACT_ASK_DAYS = 7; // „Później” przy pytaniu o telefon i e-mail
 
   /* ------------------------------------------------------------------ ikony */
   var ICONS = {
@@ -302,6 +303,17 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === obj.id) { list[i] = clone(obj); return; }
     list.push(clone(obj));
   }
+  // Kontakt wpisany kiedyś przy pojeździe, taki sam jak na koncie tej osoby, przechodzi na konto (razem z włączoną wysyłką),
+  // żeby po zmianie albo usunięciu adresu na koncie nie został przy pojeździe stary.
+  function takeContact(d, u) {
+    if (u.serwis || !u.contact) return;
+    d.vehicles.forEach(function (v) {
+      var own = v.contact;
+      if ((u.vehicles || []).indexOf(v.id) < 0 || !REM.sameContact(own, u.contact)) return;
+      if (own.ok && !(u.notify && u.notify.mail)) u.notify = { mail: true, sms: !!(own.sms || (u.notify && u.notify.sms)), at: own.at, by: own.by };
+      v.contact = null;
+    });
+  }
   function applyOp(d, op) {
     var v, e;
     switch (op.t) {
@@ -315,10 +327,14 @@
       case 'user.put':
         v = one(d.users, op.user.id);
         upsert(d.users, op.user);
-        // wersja 1.6 nie zna haseł – zapis z niej nie może skasować hasła
-        if (v && v.auth && !op.user.auth) one(d.users, op.user.id).auth = v.auth;
+        // wersja 1.6 nie zna haseł ani kontaktów – zapis z niej nie może ich skasować
+        if (v) ['auth', 'contact', 'notify', 'noContactAsk'].forEach(function (k) { if (v[k] && !op.user[k]) one(d.users, op.user.id)[k] = v[k]; });
         break;
-      case 'user.patch': patch(one(d.users, op.id), op); break;
+      case 'user.patch':
+        v = one(d.users, op.id);
+        patch(v, op);
+        if (v && (op.fields.contact || op.fields.vehicles)) takeContact(d, v);
+        break;
       case 'user.del':
         d.users = d.users.filter(function (x) { return x.id !== op.id; });
         d.devices.forEach(function (x) { if (x.uid === op.id) x.off = true; });
@@ -362,6 +378,7 @@
         v = d.vehicles.filter(function (x) { return x.id === op.id; })[0];
         if (v) v.mileage = { value: op.value, date: op.date, by: op.by };
         break;
+      case 'weekly.set': d.weekly = op.email ? { email: op.email, at: op.at, by: op.by } : null; break; // kopia co tydzień
     }
   }
   function describeOp(op) {
@@ -380,8 +397,9 @@
       case 'vehicle.patch': return 'dane pojazdu: ' + vname(op.id);
       case 'vehicle.del': return 'usunięto pojazd';
       case 'mileage': return 'przebieg ' + fmtNum(op.value) + ' (' + vname(op.id) + ')';
+      case 'weekly.set': return 'kopia co tydzień: ' + (op.email ? 'włączona' : 'wyłączona');
       case 'user.put': return 'konto: ' + op.user.name + ', ' + (op.user.serwis ? 'serwis (wszystkie pojazdy)' : (op.user.vehicles || []).length + ' poj.');
-      case 'user.patch': return op.fields.auth ? 'nowe hasło do konta' : 'zmiana konta: ' + ((one(d.users, op.id) || {}).name || '');
+      case 'user.patch': return op.fields.auth ? 'nowe hasło do konta' : ('contact' in op.fields && !op.fields.name ? 'dane kontaktowe: ' : 'zmiana konta: ') + ((one(d.users, op.id) || {}).name || '');
       case 'user.own': return 'mój pojazd: ' + vname(op.vehicleId);
       case 'user.del': return 'usunięto konto: ' + (op.name || '');
       case 'pair.put': return op.pair.kind === 'invite' ? 'zaproszenie do dziennika' : op.pair.kind === 'reset' ? 'kod do nowego hasła' : 'kod do łączenia urządzenia';
@@ -404,12 +422,13 @@
       case 'vehicle.patch': case 'vehicle.del': case 'mileage': return op.id;
       case 'user.put': case 'user.patch': case 'user.own': case 'user.del': return '';
       case 'pair.put': case 'pair.use': case 'device.put': case 'device.off': case 'device.del': return '';
-      case 'guide.put': case 'guide.del': case 'link.put': case 'link.del': return '';
+      case 'guide.put': case 'guide.del': case 'link.put': case 'link.del': case 'weekly.set': return '';
     }
     return '?';
   }
   /* ---------- uprawnienia
-     Serwis może wszystko. Pozostałe osoby: tylko swoje pojazdy i swoje konto, bez zmiany roli i listy pojazdów. */
+     Serwis może wszystko. Pozostałe osoby: tylko swoje pojazdy i swoje konto (z telefonem i e-mailem),
+     bez zmiany roli, listy pojazdów i bez włączania wysyłki e-maili, SMS-ów i kopii. */
   function anySerwis() { return data().users.some(function (u) { return u.serwis; }); }
   function lastSerwis(id) {
     var s = data().users.filter(function (u) { return u.serwis; });
@@ -425,13 +444,14 @@
     switch (op.t) {
       case 'user.patch':
         return op.id === me.id && Object.keys(op.fields).every(function (k) {
-          return k === 'name' || k === 'auth' || (k === 'serwis' && !anySerwis());
+          return ['name', 'auth', 'contact', 'noContactAsk'].indexOf(k) >= 0 || (k === 'serwis' && !anySerwis());
         });
       case 'user.del': return op.id === me.id;
       case 'user.own':
         return op.id === me.id && all.some(function (o) { return o.t === 'vehicle.add' && o.vehicle.id === op.vehicleId; });
-      case 'vehicle.add': return !findVehicle(op.vehicle.id);
-      case 'vehicle.del': case 'replace': case 'user.put': return false;
+      case 'vehicle.add': return !findVehicle(op.vehicle.id) && !op.vehicle.contact;
+      case 'vehicle.patch': if ('contact' in op.fields) return false; break;
+      case 'vehicle.del': case 'replace': case 'user.put': case 'weekly.set': return false;
       case 'pair.put': return op.pair.kind === 'device' && op.pair.uid === me.id;
       case 'pair.use': x = one(d.pairs, op.id); return !!x && x.uid === me.id;
       case 'device.put': return op.device.id === DEVICE && op.device.uid === me.id;
@@ -671,6 +691,7 @@
       if (syncAgain) { syncAgain = false; sync(); }
     });
   }
+  var asked = false;
   // po każdej udanej synchronizacji: czy to urządzenie nadal ma dostęp, czy hasło konta jest na miejscu
   function afterSync() {
     if (isLocal() || S.status !== 'ok' || dead) return;
@@ -686,9 +707,16 @@
     if (ops.length) commit(ops);
     var cw = S.codeWatch, p = cw && one(data().pairs, cw.id);
     if (p && p.used) { S.codeWatch = null; cw.done(); }
-    if (!me.auth && !S.cfg.auth && !store.get('pwAsk', false) && !stack.length && parseRoute().name === 'home') {
+    // najwyżej jedno pytanie na jedno uruchomienie aplikacji
+    if (asked || stack.length || parseRoute().name !== 'home') return;
+    if (!me.auth && !S.cfg.auth && !store.get('pwAsk', false)) {
+      asked = true;
       store.set('pwAsk', true);
       openPassword(true);
+    } else if (needsContact(me)) {
+      asked = true;
+      store.set('contactAsk', { id: me.id, day: todayISO() });
+      openContact(true);
     }
   }
   function idle() { return syncing ? sleep(120).then(idle) : Promise.resolve(); }
@@ -709,7 +737,7 @@
   // usuwa z urządzenia klucz i kopię danych i otwiera aplikację od nowa
   function wipe(msg) {
     if (dead) return;
-    ['cfg', 'base', 'sha', 'pending', 'lastSync', 'notified', 'device', 'pwAsk', 'backup', 'tries', 'marks'].forEach(store.del);
+    ['cfg', 'base', 'sha', 'pending', 'lastSync', 'notified', 'device', 'pwAsk', 'contactAsk', 'backup', 'tries', 'marks'].forEach(store.del);
     if (msg) store.set('bye', msg);
     dead = true; // nic już nie zapisujemy
     try { history.replaceState(null, '', '#/'); } catch (e) { /* */ }
@@ -1156,6 +1184,7 @@
         'Rób co jakiś czas kopię do pliku.</p><div class="actions"><button type="button" class="btn btn-sm" data-act="export">' + icon('download') + 'Pobierz kopię</button></div></div>' +
         '<div class="card"><h3>Masz zaproszenie?</h3><p class="muted small">Możesz przenieść to urządzenie do dziennika innej osoby.</p><div class="actions"><a class="btn btn-sm" href="#/polacz">' + icon('qr') + 'Mam kod</a></div></div></div>';
     }
+    if (!me.serwis) html += myContactCard(me, 'Telefon i e-mail');
     var devs = data().devices.filter(function (x) { return !x.off && (me.serwis || x.uid === me.id); })
       .sort(function (a, b) { return (b.id === DEVICE) - (a.id === DEVICE) || (b.uid === me.id) - (a.uid === me.id) || (a.at < b.at ? 1 : -1); });
     html += '<div class="card"><h3>' + (me.serwis ? 'Połączone urządzenia' : 'Moje urządzenia') + '</h3>' +
@@ -1178,7 +1207,7 @@
   // okno z krótkim formularzem
   function openForm(o) {
     return openModal(sheetHead(o.title, o.sub) + '<form novalidate>' + o.body + '<div class="sheet-foot"><div class="notice err hidden form-err" role="alert"></div><div class="actions">' +
-      '<button type="button" class="btn" data-close>' + (o.cancel || 'Anuluj') + '</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div></div></form>', {
+      (o.extra || '') + '<button type="button" class="btn" data-close>' + (o.cancel || 'Anuluj') + '</button><button type="submit" class="btn btn-car">' + icon('check') + 'Zapisz</button></div></div></form>', {
       style: carVars(ACCENT), dismissible: false,
       onMount: function (w) { var f = w.querySelector('form'); f.addEventListener('submit', function (ev) { ev.preventDefault(); o.save(w, f); }); }
     });
@@ -1261,6 +1290,9 @@
     html += '<label class="vpick vpick-serwis"><input type="checkbox" id="pf-serwis"' + (p.serwis ? ' checked' : '') + '>' +
       '<span class="vpick-box"><span class="vpick-paint"></span><span class="vpick-check">' + icon('check') + '</span><span class="vpick-body"><span class="vpick-name">Serwis – wszystkie pojazdy</span>' +
       '<span class="vpick-sub">Zmienia też konta innych osób i może usuwać pojazdy.</span></span><span class="vpick-icon">' + icon('wrench') + '</span></span></label>';
+    html += '<fieldset class="fieldset' + (p.serwis ? ' hidden' : '') + '" id="pf-contact"><legend>Telefon i e-mail</legend>' + contactInputs('pf', p.contact) +
+      '<p class="hint gap-bot">Wspólne dla wszystkich pojazdów tej osoby. Może je też wpisać sama na swoim koncie.</p>' +
+      autoChecks('pf', p.notify && p.notify.mail, p.notify && p.notify.sms, 'Włącz tylko za zgodą tej osoby.') + '</fieldset>';
     if (!isNew && p.id !== me.id) {
       html += '<div class="card gap-bot"><h3>Dostęp</h3><p class="muted small">' + (p.auth ? 'Osoba nie pamięta hasła? Wygeneruj kod, którym ustawi nowe.' : 'Konto nie ma jeszcze hasła. Wygeneruj kod, którym ta osoba je ustawi i połączy swój telefon.') + '</p>' +
         '<div class="actions"><button type="button" class="btn btn-sm" data-act="code-reset" data-id="' + esc(p.id) + '">' + icon('qr') + 'Kod dla tej osoby</button>' +
@@ -1276,6 +1308,12 @@
     if (p && p.serwis && !serwis && lastSerwis(id)) return fail(form, 'To jedyne konto z rolą serwis. Najpierw nadaj ją innej osobie.');
     if (p && p.id === me.id && !serwis && p.serwis && !confirm('Odebrać sobie rolę serwis? Przywrócić ją będzie mogła tylko inna osoba z tą rolą.')) return;
     var f = { name: name, serwis: serwis, vehicles: $$('.pf-v', form).filter(function (c) { return c.checked && findVehicle(c.value); }).map(function (c) { return c.value; }) };
+    if (!serwis) { // tylko to, co zmieniono – ta osoba mogła w tym czasie sama wpisać kontakt
+      var con = readPair('pf', form), old = (p && p.contact) || {}, n = (p && p.notify) || {}, auto = readAuto('pf', form);
+      if (con.error) return fail(form, con.error, con.id);
+      if (con.phone !== (old.phone || '') || con.email !== (old.email || '')) f.contact = accountContact(con);
+      if (auto.mail !== !!n.mail || auto.sms !== !!n.sms) f.notify = { mail: auto.mail, sms: auto.sms, at: nowISO(), by: who() };
+    }
     if (p) {
       commit({ t: 'user.patch', id: id, fields: f });
       if (id === me.id) { S.cfg.who = name; saveCfg(); }
@@ -2114,9 +2152,11 @@
   }
   function byId(list, el) { return list.filter(function (x) { return x.id === el.getAttribute('data-id'); })[0]; }
 
-  /* ---------- kontakt do właściciela pojazdu */
+  /* ---------- telefon i e-mail
+     Każda osoba ma je raz, na swoim koncie, i są wspólne dla wszystkich jej pojazdów. Serwis może też dopisać kontakt
+     do pojedynczego pojazdu (np. klienta bez konta). Wysyłkę włącza i wiadomości wysyła tylko serwis. */
   // Automatyczne SMS-y są przygotowane, ale wymagają płatnej bramki (sekret SMSAPI_TOKEN w repozytorium z danymi).
-  // Po jej wykupieniu ustaw true – przy pojeździe pojawi się wtedy zgoda na SMS.
+  // Po jej wykupieniu ustaw true – serwis zobaczy wtedy osobny przełącznik SMS.
   var SMS_AUTO = false;
   function normPhone(s) {
     s = String(s || '').replace(/[\s().-]/g, '').replace(/^00/, '+');
@@ -2125,51 +2165,117 @@
   }
   function showPhone(p) { return /^\+48\d{9}$/.test(p) ? p.slice(3).replace(/(\d{3})(?=\d)/g, '$1 ') : p; }
   function smsHref(phone, text) { return 'sms:' + phone + (platform() === 'ios' ? '&' : '?') + 'body=' + encodeURIComponent(text); }
+  function mailHref(email, tail) { return 'mailto:' + encodeURIComponent(email).replace(/%40/g, '@') + (tail || ''); }
+  function amSerwis() { var me = currentUser(); return !!(me && me.serwis); }
+  function contactInputs(pre, c, mine) {
+    c = c || {};
+    return '<label class="field"><span>Telefon</span><input id="' + pre + '-cp" type="tel" inputmode="tel" autocomplete="' + (mine ? 'tel' : 'off') + '" value="' + esc(c.phone ? showPhone(c.phone) : '') + '" placeholder="np. 600 700 800"></label>' +
+      '<label class="field"><span>E-mail</span><input id="' + pre + '-ce" type="email" inputmode="email" autocomplete="' + (mine ? 'email' : 'off') + '" autocapitalize="off" spellcheck="false" value="' + esc(c.email || '') + '" placeholder="np. jan@example.com"></label>';
+  }
+  // { phone, email } albo { error, id }
+  function readPair(pre, w) {
+    var raw = $('#' + pre + '-cp', w).value.trim(), phone = normPhone(raw), email = $('#' + pre + '-ce', w).value.trim();
+    if (raw && !phone) return { error: 'Numer telefonu wpisz w postaci 600 700 800 albo z numerem kraju, np. +49…', id: pre + '-cp' };
+    if (email && !REM.MAIL.test(email)) return { error: 'Sprawdź adres e-mail.', id: pre + '-ce' };
+    return { phone: phone, email: email };
+  }
+  // włączanie automatycznej wysyłki – tylko w formularzach serwisu
+  function autoChecks(pre, mail, sms, consent) {
+    return '<label class="check"><input type="checkbox" id="' + pre + '-cok"' + (mail ? ' checked' : '') + '><span>Automatyczne przypomnienia e-mail' +
+      '<div class="small muted">' + consent + ' Wychodzą 14 dni przed terminem OC, przeglądu i serwisu oraz w dniu terminu, gdy w dzienniku działa wysyłka e-maili.</div></span></label>' +
+      (SMS_AUTO ? '<label class="check"><input type="checkbox" id="' + pre + '-csms"' + (sms ? ' checked' : '') + '><span>Także automatyczny SMS</span></label>' : '');
+  }
+  function readAuto(pre, w) {
+    var m = $('#' + pre + '-cok', w), s = $('#' + pre + '-csms', w);
+    return { mail: !!(m && m.checked), sms: !!(s && s.checked) };
+  }
+  function accountContact(c) { return c.phone || c.email ? { phone: c.phone, email: c.email, at: nowISO(), by: who() } : null; }
+
+  /* ---------- mój telefon i e-mail */
+  function hasContact(u) { return !!(u.contact && (u.contact.phone || u.contact.email)); }
+  // czy zapytać tę osobę o kontakt; serwis widzi wszystkie pojazdy, więc jego kontaktu do nich nie dopisujemy
+  function needsContact(me) {
+    if (me.serwis || isLocal() || me.noContactAsk || hasContact(me)) return false;
+    var t = store.get('contactAsk', null);
+    return !t || t.id !== me.id || REM.daysBetween(t.day, todayISO()) >= CONTACT_ASK_DAYS;
+  }
+  function openContact(ask) {
+    var me = currentUser();
+    if (!me) return;
+    // gdy kontakt był dotąd wpisany przy którymś z jej pojazdów, podpowiadamy go
+    var old = hasContact(me) ? me.contact : vehicles().map(function (v) { return v.contact; }).filter(function (c) { return !me.serwis && c && (c.phone || c.email); })[0];
+    openForm({ title: 'Telefon i e-mail', sub: me.name, cancel: ask ? 'Później' : 'Anuluj',
+      extra: ask ? '<button type="button" class="btn btn-ghost" data-act="contact-never">Nie pytaj więcej</button>' : '',
+      body: '<p class="muted gap-bot">Podaj kontakt do siebie, żeby serwis mógł przypomnieć Ci o OC, przeglądzie i serwisie. Wystarczy jedno pole. ' +
+        'Dane są wspólne dla wszystkich Twoich pojazdów, a w aplikacji widzi je tylko serwis.</p>' + contactInputs('mc', old, true) +
+        '<p class="hint gap-bot">Zapisując, zgadzasz się na przypomnienia o terminach swoich pojazdów. Zmienisz albo usuniesz te dane w „Moje konto”.</p>',
+      save: function (w, f) {
+        var c = readPair('mc', w);
+        if (c.error) return fail(f, c.error, c.id);
+        c = accountContact(c);
+        if (!c && !hasContact(me)) return fail(f, 'Wpisz telefon albo e-mail.', 'mc-cp');
+        // kto sam usunął swój kontakt, tego już o niego nie pytamy
+        commit({ t: 'user.patch', id: me.id, fields: c ? { contact: c } : { contact: null, noContactAsk: true } });
+        closeModal(w);
+        toast(c ? 'Zapisano ✓' : 'Usunięto telefon i e-mail');
+      } });
+  }
+  function contactRows(c) {
+    return (c.phone ? '<div class="k k-tap">Telefon</div><div><a class="num" href="tel:' + esc(c.phone) + '">' + esc(showPhone(c.phone)) + '</a></div>' : '') +
+      (c.email ? '<div class="k k-tap">E-mail</div><div><a href="' + esc(mailHref(c.email)) + '">' + esc(c.email) + '</a></div>' : '');
+  }
+  function myContactCard(me, title) {
+    var has = hasContact(me), c = me.contact || {}, on = !!(me.notify && me.notify.mail);
+    return '<div class="card"><h3>' + title + '</h3>' +
+      (has ? '<div class="kv">' + (c.phone ? '<div class="k">Telefon</div><div class="num">' + esc(showPhone(c.phone)) + '</div>' : '') + (c.email ? '<div class="k">E-mail</div><div>' + esc(c.email) + '</div>' : '') +
+        '<div class="k">E-maile o terminach</div><div>' + (on ? (c.email ? 'włączone' : 'włączone, ale brakuje e-maila') : 'wyłączone (włącza je serwis)') + '</div></div>' : '') +
+      '<p class="muted small' + (has ? ' gap-top' : '') + '">' + (has ? '' : 'Podaj kontakt, żeby serwis mógł przypomnieć Ci o terminach. ') + 'Wspólne dla wszystkich Twoich pojazdów. W aplikacji widzi je tylko serwis.</p>' +
+      '<div class="actions"><button type="button" class="btn btn-sm" data-act="contact-edit">' + icon(has ? 'edit' : 'plus') + (has ? 'Zmień' : 'Dodaj') + '</button></div></div>';
+  }
+
+  /* ---------- kontakt przy pojeździe */
+  function contactsOf(v) { return REM.contactsFor(v, data().users); }
+  // przyciski z gotową wiadomością – tylko dla serwisu
   function contactButtons(v, r) {
-    var c = v.contact, a = '';
-    if (!c || r.kind === 'task') return '';
-    var text = REM.smsText(r);
-    if (c.phone) {
-      a += platform() === 'desktop'
-        ? '<button class="btn btn-sm" data-act="copy" data-text="' + esc(text) + '">' + icon('sms') + 'Kopiuj SMS</button>'
-        : '<a class="btn btn-sm" href="' + esc(smsHref(c.phone, text)) + '">' + icon('sms') + 'Wyślij SMS</a>';
-    }
-    if (c.email) {
-      a += '<a class="btn btn-sm" href="' + esc('mailto:' + encodeURIComponent(c.email).replace(/%40/g, '@') + '?subject=' + encodeURIComponent(v.name + ': ' + r.title) + '&body=' + encodeURIComponent(REM.mailText(r))) + '">' + icon('mail') + 'E-mail</a>';
-    }
-    return a;
+    if (!amSerwis() || r.kind === 'task') return '';
+    var list = contactsOf(v), text = REM.smsText(r);
+    return list.map(function (c) {
+      var to = list.length > 1 ? ': ' + esc(c.name || 'właściciel') : '';
+      return (!c.phone ? '' : platform() === 'desktop'
+        ? '<button class="btn btn-sm" data-act="copy" data-text="' + esc(text) + '">' + icon('sms') + 'Kopiuj SMS' + to + '</button>'
+        : '<a class="btn btn-sm" href="' + esc(smsHref(c.phone, text)) + '">' + icon('sms') + 'Wyślij SMS' + to + '</a>') +
+        (c.email ? '<a class="btn btn-sm" href="' + esc(mailHref(c.email, '?subject=' + encodeURIComponent(v.name + ': ' + r.title) + '&body=' + encodeURIComponent(REM.mailText(r)))) + '">' + icon('mail') + 'E-mail' + to + '</a>' : '');
+    }).join('');
   }
   function contactCard(v) {
-    var c = v.contact;
-    if (!c) return '';
-    return '<div class="card"><h3>Kontakt do właściciela</h3><div class="kv">' +
-      (c.name ? '<div class="k">Imię</div><div>' + esc(c.name) + '</div>' : '') +
-      (c.phone ? '<div class="k k-tap">Telefon</div><div><a class="num" href="tel:' + esc(c.phone) + '">' + esc(showPhone(c.phone)) + '</a></div>' : '') +
-      (c.email ? '<div class="k k-tap">E-mail</div><div><a href="mailto:' + esc(encodeURIComponent(c.email).replace(/%40/g, '@')) + '">' + esc(c.email) + '</a></div>' : '') +
-      (isLocal() ? '' : '<div class="k">Przypomnienia</div><div>' + (c.ok ? 'zgoda z ' + esc(dayOf(c.at)) : 'brak zgody') + '</div>') + '</div></div>';
+    var me = currentUser();
+    if (!me.serwis) return myContactCard(me, 'Twój kontakt');
+    return contactsOf(v).map(function (c) {
+      return '<div class="card"><h3>Kontakt do właściciela</h3><div class="kv">' +
+        (c.name ? '<div class="k' + (c.uid ? ' k-tap' : '') + '">Imię</div><div>' + (c.uid ? '<a href="#/osoby/' + encodeURIComponent(c.uid) + '">' + esc(c.name) + '</a>' : esc(c.name)) + '</div>' : '') +
+        contactRows(c) +
+        (isLocal() ? '' : '<div class="k">Automatyczne e-maile</div><div>' + (c.mail ? (c.email ? 'włączone' : 'włączone, ale brakuje e-maila') : 'wyłączone') + '</div>') + '</div></div>';
+    }).join('');
   }
-  function contactFields(c) {
-    c = c || {};
-    return '<fieldset class="fieldset"><legend>Kontakt do właściciela</legend>' +
-      '<label class="field"><span>Imię (opcjonalnie)</span><input id="v-cn" autocomplete="off" value="' + esc(c.name || '') + '"></label><div class="row">' +
-      '<label class="field"><span>Telefon</span><input id="v-cp" type="tel" inputmode="tel" autocomplete="off" value="' + esc(c.phone ? showPhone(c.phone) : '') + '" placeholder="np. 600 700 800"></label>' +
-      '<label class="field"><span>E-mail</span><input id="v-ce" type="email" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + esc(c.email || '') + '" placeholder="np. jan@example.com"></label></div>' +
+  // pola w danych pojazdu (tylko serwis)
+  function contactFields(v) {
+    var c = v.contact || {}, ppl = !v.id ? [] : data().users.filter(function (u) { return !u.serwis && (u.vehicles || []).indexOf(v.id) >= 0; });
+    return '<fieldset class="fieldset"><legend>' + (ppl.length ? 'Dodatkowy kontakt' : 'Kontakt do właściciela') + '</legend>' +
+      (isLocal() ? '' : '<p class="hint gap-bot">' + (ppl.length ? 'Ten pojazd korzysta z telefonu i e-maila z konta: ' + esc(ppl.map(function (u) { return u.name; }).join(', ')) + '. Zmienisz je w „Osoby”. Tutaj wpisz tylko kogoś jeszcze.'
+        : 'Dla osoby bez konta. Gdy przypiszesz pojazd do konta w „Osoby”, kontakt weźmie się z niego sam.') + '</p>') +
+      '<label class="field"><span>Imię (opcjonalnie)</span><input id="v-cn" autocomplete="off" value="' + esc(c.name || '') + '"></label>' + contactInputs('v', c) +
       '<p class="hint gap-bot">Przy terminach pojawi się przycisk z gotowym SMS-em lub e-mailem.</p>' +
-      (isLocal() ? '' : '<label class="check"><input type="checkbox" id="v-cok"' + (c.ok ? ' checked' : '') + '><span>Właściciel zgadza się na automatyczne przypomnienia e-mail' +
-        '<div class="small muted">14 dni przed terminem OC, przeglądu i serwisu oraz w dniu terminu. Działa, gdy w dzienniku włączono wysyłkę e-maili.</div></span></label>' +
-        (SMS_AUTO ? '<label class="check"><input type="checkbox" id="v-csms"' + (c.sms ? ' checked' : '') + '><span>Także automatyczny SMS</span></label>' : '')) + '</fieldset>';
+      (isLocal() ? '' : autoChecks('v', c.ok, c.sms, 'Włącz tylko za zgodą właściciela.')) + '</fieldset>';
   }
   // { contact } albo { error, id }
   function readContact(w, old) {
     old = old || {};
-    var name = $('#v-cn', w).value.trim(), rawPhone = $('#v-cp', w).value.trim(), email = $('#v-ce', w).value.trim();
-    var phone = normPhone(rawPhone), okEl = $('#v-cok', w), smsEl = $('#v-csms', w), ok = okEl ? okEl.checked : !!old.ok;
-    if (rawPhone && !phone) return { error: 'Numer telefonu wpisz w postaci 600 700 800 albo z numerem kraju, np. +49…', id: '#v-cp' };
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { error: 'Sprawdź adres e-mail właściciela.', id: '#v-ce' };
-    if (ok && !email && !(SMS_AUTO && phone)) return { error: 'Do automatycznych przypomnień potrzebny jest e-mail właściciela.', id: '#v-ce' };
-    if (!name && !phone && !email) return { contact: null };
-    var same = old.ok && old.email === email && old.phone === phone; // zgoda dotyczy konkretnego adresu i numeru
-    return { contact: { name: name, phone: phone, email: email, ok: ok, sms: smsEl ? smsEl.checked : !!old.sms, at: ok ? (same && old.at) || nowISO() : null, by: ok ? (same && old.by) || who() : '' } };
+    var c = readPair('v', w), name = $('#v-cn', w).value.trim(), auto = isLocal() ? { mail: !!old.ok, sms: !!old.sms } : readAuto('v', w);
+    if (c.error) return c;
+    if (auto.mail && !c.email && !(SMS_AUTO && c.phone)) return { error: 'Do automatycznych przypomnień potrzebny jest e-mail właściciela.', id: 'v-ce' };
+    if (!name && !c.phone && !c.email) return { contact: null };
+    var same = old.ok && old.email === c.email && old.phone === c.phone; // zgoda dotyczy konkretnego adresu i numeru
+    return { contact: { name: name, phone: c.phone, email: c.email, ok: auto.mail, sms: auto.sms, at: auto.mail ? (same && old.at) || nowISO() : null, by: auto.mail ? (same && old.by) || who() : '' } };
   }
 
   /* ---------- dane z dowodu rejestracyjnego */
@@ -2260,7 +2366,7 @@
       '<fieldset class="fieldset"><legend>Badanie techniczne</legend><div class="row">' +
       '<label class="field"><span>Ważne do</span><input id="v-bt" type="date" value="' + esc(isFullDate(bt.until) ? bt.until : '') + '"></label>' +
       '<label class="field"><span>Notatka</span><input id="v-btn" value="' + esc(bt.note || '') + '"></label></div></fieldset>' +
-      contactFields(v.contact) +
+      (amSerwis() ? contactFields(v) : '') +
       '<label class="field"><span>Notatki</span><textarea id="v-notes" class="ta-s">' + esc(v.notes || '') + '</textarea></label>' +
       '<div class="sheet-foot"><div id="v-err" class="notice err hidden" role="alert"></div><div class="actions">' +
       (!isNew && currentUser().serwis ? '<button type="button" class="btn btn-danger" id="v-del" aria-label="Usuń pojazd">' + icon('trash') + 'Usuń</button>' : '') +
@@ -2295,8 +2401,8 @@
           var err = $('#v-err', w);
           var stop = function (m, id) { err.textContent = m; err.classList.remove('hidden'); $(id, w).focus(); };
           if (!name) return stop('Podaj nazwę pojazdu.', '#v-name');
-          var con = readContact(w, v.contact);
-          if (con.error) return stop(con.error, con.id);
+          var con = amSerwis() ? readContact(w, v.contact) : null;
+          if (con && con.error) return stop(con.error, '#' + con.id);
           var num = function (id) { var n = parseNum($(id, w).value); return n == null || isNaN(n) ? null : n; };
           var fields = {
             name: name,
@@ -2308,9 +2414,9 @@
             warn: num('#v-warn'),
             insurance: { until: $('#v-oc', w).value || '', note: $('#v-ocn', w).value.trim() },
             inspection: { until: $('#v-bt', w).value || '', note: $('#v-btn', w).value.trim() },
-            contact: con.contact,
             notes: $('#v-notes', w).value.trim()
           };
+          if (con) fields.contact = con.contact;
           if (isNew) {
             var id = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'pojazd';
             if (findVehicle(id)) id += '-' + uid().slice(0, 4);
@@ -2365,7 +2471,7 @@
       '<div class="card"><h3>Na ekran początkowy</h3><p class="small muted">Android / Windows (Chrome, Edge): menu ⋮ → „Zainstaluj aplikację” lub „Dodaj do ekranu głównego”.<br>iPhone (Safari): przycisk Udostępnij → „Do ekranu początkowego”.<br>Windows 7: użyj Chrome 109 lub Firefox 115 ESR.</p></div>' +
       '<div class="card"><h3>Kopia danych</h3><p class="small muted">Plik z pojazdami, wpisami i zadaniami' + (me && !me.serwis ? ' (Twoje pojazdy)' : '') + ', bez haseł.</p><div class="actions">' +
       '<button class="btn btn-sm" data-act="export">' + icon('download') + 'Pobierz kopię</button>' +
-      (me && me.serwis ? '<button class="btn btn-sm" id="st-import">Wczytaj z pliku…</button>' : '') + '</div></div>' +
+      (me && me.serwis ? '<button class="btn btn-sm" id="st-import">Wczytaj z pliku…</button>' : '') + '</div>' + (me && me.serwis && !local ? weeklyBox() : '') + '</div>' +
       (!TEST_SEED ? '<div class="actions"><button class="btn btn-danger btn-block" data-act="unlink">' + (local ? 'Usuń dziennik z tego urządzenia' : 'Odłącz to urządzenie') + '</button></div>' : '');
     openModal(html, {
       style: carVars(ACCENT),
@@ -2402,10 +2508,44 @@
             if (p === 'granted') { store.del('notified'); toast('Powiadomienia włączone ✓'); maybeNotify(); }
           });
         });
+        weeklyStatus(w);
         var im = $('#st-import', w);
         if (im) im.addEventListener('click', function () { closeModal(w); importData(); });
       }
     });
+  }
+
+  /* ---------- kopia co tydzień e-mailem: serwis podaje tu adres, a wysyła ją zadanie w repozytorium dziennika (kopia.js) */
+  var WEEKLY_PATH = 'przypomnienia/kopia.json'; // zapisuje je to zadanie po każdej wysłanej kopii
+  function weeklyBox() {
+    var k = data().weekly;
+    return '<h3 class="gap-top">Kopia co tydzień na e-mail</h3><p class="small muted">' +
+      'W poniedziałek rano przychodzi plik Excel z całym dziennikiem i krótkie podsumowanie: kto ile przejechał, serwisy i zmiany.</p>' +
+      (k ? '<div class="kv"><div class="k">Adres</div><div>' + esc(k.email) + '</div><div class="k">Ostatnia kopia</div><div id="st-weekly" role="status">—</div></div>' : '') +
+      '<div class="actions"><button class="btn btn-sm" data-act="weekly-edit">' + icon(k ? 'edit' : 'mail') + (k ? 'Zmień' : 'Włącz') + '</button>' +
+      (k ? '<button class="btn btn-sm" data-act="weekly-off">Wyłącz</button>' : '') + '</div>';
+  }
+  function weeklyStatus(w) {
+    var el = $('#st-weekly', w);
+    if (!el || TEST_SEED) return;
+    GitHubBackend.file(WEEKLY_PATH).then(function (r) {
+      var last = !r.missing && JSON.parse(r.text).last;
+      el.textContent = last ? fmtDate(last) : 'jeszcze nie wyszła';
+      if (!last) el.parentNode.insertAdjacentHTML('afterend', '<p class="small muted gap-top">Żeby kopie wychodziły, trzeba raz podłączyć Gmaila na GitHubie (opis w instrukcji).</p>');
+    }).catch(function () { /* bez internetu zostaje kreska */ });
+  }
+  function openWeekly() {
+    var k = data().weekly || {}, me = currentUser();
+    openForm({ title: 'Kopia co tydzień', body: '<label class="field"><span>E-mail</span><input id="wk-mail" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" value="' +
+        esc(k.email || (me.contact && me.contact.email) || '') + '" placeholder="np. jan@example.com" data-autofocus></label>' +
+      '<p class="hint gap-bot">W pliku jest cały dziennik, także nr rej., VIN oraz telefony i e-maile osób. Podaj adres, do którego tylko Ty masz dostęp.</p>',
+    save: function (w, f) {
+      var email = $('#wk-mail', w).value.trim();
+      if (!REM.MAIL.test(email)) return fail(f, 'Sprawdź adres e-mail.', 'wk-mail');
+      commit({ t: 'weekly.set', email: email });
+      closeModal(w);
+      toast('Włączono kopię co tydzień ✓');
+    } });
   }
 
   function download(name, text, type) {
@@ -2417,14 +2557,14 @@
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.parentNode.removeChild(a); }, 1000);
   }
-  // Kopia zawiera tylko dane dziennika – bez haseł, urządzeń i kodów; osoba bez roli serwis dostaje swoje pojazdy.
+  // Kopia zawiera tylko dane dziennika – bez kont, haseł, urządzeń i kodów; osoba bez roli serwis dostaje swoje pojazdy.
   function exportData() {
     var d = clone(data()), me = currentUser();
     if (me && !me.serwis) {
       d.vehicles = d.vehicles.filter(canSee);
       ['entries', 'tasks'].forEach(function (k) { d[k] = d[k].filter(function (x) { return canSeeId(x.vehicleId); }); });
     }
-    ['users', 'devices', 'pairs', 'change'].forEach(function (k) { delete d[k]; });
+    ['users', 'devices', 'pairs', 'change', 'weekly'].forEach(function (k) { delete d[k]; });
     store.set('backup', nowISO());
     download('petrolheads-kopia-' + todayISO() + '.json', JSON.stringify(d, null, 1), 'application/json');
     toast('Pobrano kopię ✓');
@@ -2606,6 +2746,12 @@
     logout: function () { logout(); },
     password: function () { openPassword(); },
     'name-edit': function () { openName(); },
+    'contact-edit': function () { openContact(); },
+    'contact-never': function () {
+      commit({ t: 'user.patch', id: S.cfg.userId, fields: { noContactAsk: true } });
+      closeModal();
+      toast('Nie będę więcej pytać. Kontakt dodasz w „Moje konto”.', 5000);
+    },
     'account-del': function () { deleteAccount(); },
     'claim-serwis': function () { commit({ t: 'user.patch', id: S.cfg.userId, fields: { serwis: true } }); toast('Twoje konto ma teraz rolę serwis ✓'); },
     'code-device': function () { openCode('device', currentUser()); },
@@ -2623,6 +2769,8 @@
     copy: function (el) { copyText(el.getAttribute('data-text'), 'Skopiowano ✓'); },
     'export': function () { exportData(); },
     'import': function () { importData(); },
+    'weekly-edit': function () { closeModal(); openWeekly(); },
+    'weekly-off': function () { commit({ t: 'weekly.set', email: '' }); closeModal(); toast('Wyłączono kopię co tydzień'); },
     update: function (el) { applyUpdate(el); },
     'update-hide': function () { S.updateHide = S.update; render(); },
     'toggle-due': function () { S.showAllDue = !S.showAllDue; render(); },
@@ -2650,7 +2798,9 @@
   });
   document.addEventListener('change', function (e) {
     var t = e.target, box = $('.vpicks');
-    if (t && t.id === 'pf-serwis' && box) box.classList.toggle('off', t.checked);
+    if (!t || t.id !== 'pf-serwis') return;
+    if (box) box.classList.toggle('off', t.checked);
+    $('#pf-contact').classList.toggle('hidden', t.checked);
   });
   var FORMS = { 'new-form': createLocal, 'key-form': connectKey, 'first-form': firstAccount, 'login-form': doLogin, 'rescue-form': rescue,
     'join-form': doJoin, 'joinpass-form': joinPass, 'person-form': savePerson };

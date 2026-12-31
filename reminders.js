@@ -8,6 +8,7 @@
 
   var DATE_WARN_DAYS = 30;
   var RANK = { overdue: 3, soon: 2, ok: 1 };
+  var MAIL = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]{2,}$/;
   var FIXED = [['insurance', 'Ubezpieczenie OC'], ['inspection', 'Badanie techniczne']];
 
   function isFullDate(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
@@ -104,6 +105,28 @@
     }).join(' · ');
   }
 
+  // czy kontakt wpisany przy pojeździe (own) to ten sam, który ktoś ma na swoim koncie
+  function sameContact(own, c) {
+    return !!(own && c && (own.phone || own.email) && (!own.phone || own.phone === c.phone) && (!own.email || own.email.toLowerCase() === String(c.email || '').toLowerCase()));
+  }
+  // Do kogo piszemy w sprawie pojazdu: osoby, do których jest przypisany (bez roli serwis), i kontakt wpisany przy samym pojeździe.
+  // [{ uid, name, phone, email, mail, sms }]; mail i sms = serwis włączył automatyczną wysyłkę
+  function contactsFor(v, users) {
+    var out = [], own = v.contact;
+    (users || []).forEach(function (u) {
+      var c = u.contact, n = u.notify || {};
+      if (u.serwis || !c || !(c.phone || c.email) || (u.vehicles || []).indexOf(v.id) < 0) return;
+      out.push({ uid: u.id, name: u.name, phone: c.phone || '', email: c.email || '', mail: !!n.mail, sms: !!n.sms });
+    });
+    if (!own || !(own.phone || own.email)) return out;
+    var twin = out.filter(function (c) { return sameContact(own, c); })[0];
+    if (twin) { // ten sam człowiek wpisany dwa razy
+      twin.mail = twin.mail || !!(own.ok && own.email);
+      twin.sms = twin.sms || !!(own.ok && own.sms && own.phone);
+    } else out.push({ uid: '', name: own.name || '', phone: own.phone || '', email: own.email || '', mail: !!own.ok, sms: !!(own.ok && own.sms) });
+    return out;
+  }
+
   // SMS bez polskich znaków i nietypowych spacji: jest krótszy, więc mieści się w jednej wiadomości
   function ascii(s) {
     s = String(s).replace(/[ł]/g, 'l').replace(/[Ł]/g, 'L').replace(/[\u00a0\u202f]/g, ' ').replace(/[–—]/g, '-').replace(/…/g, '...').replace(/[„”]/g, '"');
@@ -122,7 +145,7 @@
   var api = {
     DATE_WARN_DAYS: DATE_WARN_DAYS, RANK: RANK, isFullDate: isFullDate, parseISO: parseISO, daysBetween: daysBetween, fmtNum: fmtNum, fmtDate: fmtDate,
     plural: plural, summarize: summarize, unitOf: unitOf, worse: worse, warnFor: warnFor, sorter: sorter, forVehicle: forVehicle, partsText: partsText,
-    ascii: ascii, smsText: smsText, mailText: mailText
+    MAIL: MAIL, sameContact: sameContact, contactsFor: contactsFor, ascii: ascii, smsText: smsText, mailText: mailText
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PH_REM = api;

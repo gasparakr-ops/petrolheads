@@ -1,5 +1,7 @@
 # Petrolheads – dziennik napraw
 
+**Otwórz aplikację: <https://gasparakr-ops.github.io/petrolheads/>**
+
 Aplikacja internetowa do prowadzenia historii napraw, przeglądów i terminów pojazdów: dla majsterkowiczów,
 rodzin i małych warsztatów. Działa w telefonie (Android, iPhone) i na komputerze z Windows 7 lub nowszym,
 w przeglądarce (na Windows 7: Chrome 109 albo Firefox 115 ESR). Można ją zainstalować jak zwykłą aplikację.
@@ -13,9 +15,11 @@ w przeglądarce (na Windows 7: Chrome 109 albo Firefox 115 ESR). Można ją zain
 - łączenie dowolnej liczby urządzeń jednorazowym kodem QR albo linkiem i osobnym hasłem kodu,
 - dodawanie pojazdu przez zeskanowanie dowodu rejestracyjnego; odczyt odbywa się tylko na urządzeniu,
   a imię, nazwisko, PESEL i adres są od razu odrzucane,
-- kontakt do właściciela pojazdu z gotowym SMS-em lub e-mailem o terminie,
+- telefon i e-mail wpisane raz na koncie, wspólne dla wszystkich pojazdów tej osoby; SMS-y i e-maile o terminach
+  wysyła i włącza tylko serwis,
 - praca bez internetu: zmiany wyślą się same, gdy połączenie wróci,
-- kopia do pliku, terminy do kalendarza (.ics), aktualizacja jednym przyciskiem.
+- kopia do pliku oraz, po włączeniu, co tydzień e-mail z całym dziennikiem w Excelu i krótkim podsumowaniem,
+- terminy do kalendarza (.ics), aktualizacja jednym przyciskiem.
 
 ## Gdzie są dane
 
