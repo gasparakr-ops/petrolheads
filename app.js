@@ -23,7 +23,7 @@
   }
   var REM = window.PH_REM, K = window.PH_KONTO;
 
-  var APP_VERSION = '2.0.0'; // przy nowej wersji zmień też VERSION w sw.js
+  var APP_VERSION = '2.1.0'; // przy nowej wersji zmień też VERSION w sw.js
   var DATA_PATH = 'dane.json';
   var POLL_MS = 15000; // jak często sprawdzać zmiany innych osób, gdy aplikacja jest na ekranie
   var params = new URLSearchParams(location.search);
@@ -484,8 +484,17 @@
       return fetch(url, { method: opts.method || 'GET', headers: headers, body: opts.body, cache: 'no-store' })
         .catch(function (err) { var e = new Error('Brak połączenia z internetem'); e.offline = true; e.cause = err; throw e; });
     },
-    url: function () {
-      return 'https://api.github.com/repos/' + (this.cfg || S.cfg).repo.trim() + '/contents/' + DATA_PATH;
+    url: function (path) {
+      return 'https://api.github.com/repos/' + (this.cfg || S.cfg).repo.trim() + '/contents/' + (path || DATA_PATH);
+    },
+    // inny plik z repozytorium dziennika (tylko odczyt)
+    file: function (path, tag) {
+      return this.req(this.url(path), { headers: tag ? { 'If-None-Match': tag } : {} }).then(function (r) {
+        if (r.status === 304) return { unchanged: true };
+        if (r.status === 404) return { missing: true };
+        if (!r.ok) throw httpError(r.status);
+        return r.json().then(function (j) { return { tag: r.headers.get('ETag'), text: b64decode(j.content) }; });
+      });
     },
     get: function () {
       var self = this, h = {};
@@ -667,6 +676,7 @@
     if (isLocal() || S.status !== 'ok' || dead) return;
     var dev = one(data().devices, DEVICE), me = currentUser();
     if (dev && dev.off) { wipe('To urządzenie zostało odłączone od dziennika.'); return; }
+    loadMarks();
     if (!me) return;
     var ops = [];
     if (me.auth) {
@@ -699,7 +709,7 @@
   // usuwa z urządzenia klucz i kopię danych i otwiera aplikację od nowa
   function wipe(msg) {
     if (dead) return;
-    ['cfg', 'base', 'sha', 'pending', 'lastSync', 'notified', 'device', 'pwAsk', 'backup', 'tries'].forEach(store.del);
+    ['cfg', 'base', 'sha', 'pending', 'lastSync', 'notified', 'device', 'pwAsk', 'backup', 'tries', 'marks'].forEach(store.del);
     if (msg) store.set('bye', msg);
     dead = true; // nic już nie zapisujemy
     try { history.replaceState(null, '', '#/'); } catch (e) { /* */ }
@@ -759,20 +769,53 @@
       '</' + endTag + '>';
   }
 
-  /* ------------------------------------------------------------------ oznaczenia marek (logos.js) */
-  // Własny znaczek: skrót marki na tabliczce w kolorze auta. Marka rozpoznawana po nazwie pojazdu; nieznana – bez znaczka.
-  function brandOf(v) {
+  /* ------------------------------------------------------------------ znaczki pojazdów */
+  // Znaczki marek leżą tylko w prywatnym repozytorium dziennika (znaczki.json) i widać je tylko w tym dzienniku;
+  // marka spoza pliku nie ma znaczka. Dziennik bez tego pliku pokazuje rysunek rodzaju pojazdu.
+  var MARKS_PATH = 'znaczki.json', marks = store.get('marks', null), marksAt = 0;
+  var KIND_ART = {
+    car: '<path d="M9 33H6.5A2.5 2.5 0 0 1 4 30.5v-5a4 4 0 0 1 3-3.9L13.5 20l5-6.8A4 4 0 0 1 21.7 11.5h8a4 4 0 0 1 3 1.4L39 20l2.5.7A3.5 3.5 0 0 1 44 24v6.5a2.5 2.5 0 0 1-2.5 2.5H39M18 33h12M13.5 20H39M25.5 11.5V20"/><circle cx="13.5" cy="33" r="4.5"/><circle cx="34.5" cy="33" r="4.5"/>',
+    moto: '<circle cx="10.5" cy="33" r="6.5"/><circle cx="37.5" cy="33" r="6.5"/><path d="M37.5 33L30.5 13.5H26M6 19.5h11c1.5-3 3.5-4.5 6.5-4.5h3.5c3 0 5 2 5.5 4.5L28.5 25H15L6 19.5zM10.5 33H19M18 25l2 9h8l2.5-10"/>',
+    tractor: '<circle cx="15.5" cy="31" r="9.5"/><circle cx="15.5" cy="31" r="2"/><circle cx="38" cy="35.5" r="5"/><path d="M25.5 34H33M42 32v-7.5a4 4 0 0 0-4-4H26.5L23.5 8H10v14.5M23.5 20.5h3M35 20.5V13"/>',
+    trailer: '<path d="M12.5 33H6.5A2.5 2.5 0 0 1 4 30.5V16h31v17H22.5M35 30.5h9V34"/><circle cx="17.5" cy="33.5" r="5"/>'
+  };
+  function brandKey(name) {
     var L = window.PH_LOGOS || {};
-    var name = String((v && v.name) || '').toLowerCase();
+    name = String(name || '').toLowerCase();
     try { name = name.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* */ }
     for (var k in L) {
-      if (Object.prototype.hasOwnProperty.call(L, k) && L[k].s && new RegExp('\\b(?:' + L[k].re + ')\\b').test(name)) return L[k];
+      if (Object.prototype.hasOwnProperty.call(L, k) && new RegExp('\\b(?:' + L[k].re + ')\\b').test(name)) return k;
     }
-    return null;
+    return '';
   }
-  function brandLogo(v, cls) {
-    var b = brandOf(v);
-    return b ? '<span class="bmark ' + cls + '" role="img" aria-label="' + esc(b.name) + '">' + esc(b.s) + '</span>' : '';
+  // z pliku bierzemy tylko zarysy znanych marek: same polecenia rysowania, nic innego nie trafi na stronę
+  function readMarks(text) {
+    var src, out = null;
+    try { src = JSON.parse(text).znaczki; } catch (e) { /* zły plik = brak znaczków */ }
+    if (src) Object.keys(window.PH_LOGOS || {}).forEach(function (k) {
+      if (typeof src[k] === 'string' && src[k].length < 20000 && /^[MLHVCSQTAZ\d\s,.+-]+$/i.test(src[k])) { out = out || {}; out[k] = src[k]; }
+    });
+    return out;
+  }
+  function loadMarks() {
+    var repo = S.cfg.repo, same = !!marks && marks.repo === repo;
+    if (backend() !== GitHubBackend || (same && Date.now() - marksAt < 10 * 60000)) return;
+    marksAt = Date.now();
+    GitHubBackend.file(MARKS_PATH, same ? marks.tag : null).then(function (r) {
+      if (r.unchanged || repo !== S.cfg.repo) return;
+      var was = same ? JSON.stringify(marks.m) : '';
+      marks = { repo: repo, tag: r.tag || null, m: r.missing ? null : readMarks(r.text) };
+      store.set('marks', marks);
+      if (JSON.stringify(marks.m) !== was) render();
+    }).catch(function () { marksAt = 0; }); // spróbujemy przy następnej synchronizacji
+  }
+  function vehicleMark(v, cls) {
+    var m = isLocal() ? null : marks && marks.repo === S.cfg.repo ? marks.m : undefined;
+    if (m === undefined) return ''; // jeszcze nie wiadomo, czy dziennik ma znaczki
+    if (!m) return KIND_ART[v.kind] ? '<svg class="vart ' + cls + '" viewBox="0 0 48 48" aria-hidden="true">' + KIND_ART[v.kind] + '</svg>' : '';
+    var k = brandKey(v.name);
+    if (!k || !m[k]) return '';
+    return '<svg class="' + cls + '" viewBox="0 0 24 24" role="img" aria-label="' + esc(window.PH_LOGOS[k].name) + '"><path d="' + esc(m[k]) + '"/></svg>';
   }
 
   /* ------------------------------------------------------------------ widoki */
@@ -1213,7 +1256,7 @@
       return '<label class="vpick" style="' + carVars(v.color) + '"><input type="checkbox" class="pf-v" value="' + esc(v.id) + '"' + ((p.vehicles || []).indexOf(v.id) >= 0 ? ' checked' : '') + '>' +
         '<span class="vpick-box"><span class="vpick-paint"></span><span class="vpick-check">' + icon('check') + '</span>' +
         '<span class="vpick-body"><span class="vpick-name">' + esc(v.name) + '</span>' + (o.length ? '<span class="vpick-sub">też: ' + esc(o.join(', ')) + '</span>' : '') + '</span>' +
-        brandLogo(v, 'vpick-logo') + '</span></label>';
+        vehicleMark(v, 'vpick-logo') + '</span></label>';
     }).join('') + '</div>' : '<div class="allgood gap-bot">W dzienniku nie ma jeszcze pojazdów.</div>';
     html += '<label class="vpick vpick-serwis"><input type="checkbox" id="pf-serwis"' + (p.serwis ? ' checked' : '') + '>' +
       '<span class="vpick-box"><span class="vpick-paint"></span><span class="vpick-check">' + icon('check') + '</span><span class="vpick-body"><span class="vpick-name">Serwis – wszystkie pojazdy</span>' +
@@ -1458,7 +1501,7 @@
       var worst = rems.reduce(function (a, r) { return worse(a, r.level); }, 'ok');
       var entries = d.entries.filter(function (e) { return e.vehicleId === v.id; });
       var lastE = sortEntries(entries)[0];
-      var logo = brandLogo(v, 'vcard-logo');
+      var logo = vehicleMark(v, 'vcard-logo');
       html += '<a class="vcard' + (logo ? ' has-logo' : '') + '" href="#/v/' + encodeURIComponent(v.id) + '" style="' + carVars(v.color) + '">' +
         '<div class="vcard-paint"></div><div class="vcard-body">' +
         '<div class="vcard-name">' + esc(v.name) + '</div><div class="vcard-info">' +
@@ -1522,7 +1565,7 @@
     } else {
       html += '<div class="odo"><span class="odo-label">Bez licznika</span></div>';
     }
-    html += brandLogo(v, 'hero-logo') + '</div></div></div>';
+    html += vehicleMark(v, 'hero-logo') + '</div></div></div>';
 
     var side = '';
     if (due.length && tab !== 'przypomnienia') {
@@ -2131,8 +2174,8 @@
 
   /* ---------- dane z dowodu rejestracyjnego */
   function niceName(s) {
-    var b = brandOf({ name: s });
-    if (b && b.name.length >= s.length - 1) return b.name;
+    var k = brandKey(s), b = k && window.PH_LOGOS[k].name;
+    if (b && b.length >= s.length - 1) return b;
     return s.split(' ').map(function (x) { return x.length <= 3 || /\d/.test(x) ? x : x.charAt(0) + x.slice(1).toLowerCase(); }).join(' ');
   }
   function scanSpecs(d) {

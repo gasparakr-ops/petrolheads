@@ -131,7 +131,7 @@ h1, h2, h3, legend,
 .brand-name, .btn, .tab, .sync, .back, .linkbtn, .chip, .count,
 .vcard-name, .vcard-km, .vcard-badge, .rem-carname, .rem-level,
 .odo-label, .odo-val, .tdate, .tkm, .field > span, .kv .k,
-.upick-name, .vpick-name, .uav, .big-input, .unit-tag, .cnt, .bmark, .bigcode, .code-in, .code-label,
+.upick-name, .vpick-name, .uav, .big-input, .unit-tag, .cnt, .bigcode, .code-in, .code-label,
 details > summary {
   font-family: var(--head);
   font-weight: 800;
@@ -254,16 +254,18 @@ a.rem:hover { background: var(--surface-2); }
 .vcard-body { display: flex; flex-direction: column; flex: 1; padding: var(--s3); }
 .vcard-name { font-size: 1.3125rem; margin-bottom: var(--s3); }
 .vcard-info { margin-top: auto; min-height: 44px; }
-.has-logo .vcard-info { padding-right: 3.25rem; }
+.has-logo .vcard-info { padding-right: 44px; }
 .vcard-km { font-size: var(--t-lg); line-height: 1.2; color: var(--text); }
 .vcard-meta { color: var(--muted); font-size: var(--t-sm); line-height: 1.4; }
 .vcard-last { display: none; }
-/* własne oznaczenie marki: skrót na tabliczce w kolorze auta */
-.bmark {
-  display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 2.5rem; height: 2rem; padding: 0 .4rem;
-  border-radius: 8px; background: var(--c); color: var(--c-ink); box-shadow: inset 0 0 0 1.5px var(--c-ring); font-size: 1.1875rem; line-height: 1; letter-spacing: .04em;
+/* znaczek marki (tylko w dzienniku, który go ma) albo rysunek rodzaju pojazdu (.vart) */
+.vcard-logo {
+  position: absolute; right: var(--s3); bottom: var(--s3); width: 38px; height: 38px;
+  fill: rgba(255, 255, 255, .88); pointer-events: none;
 }
-.vcard-logo { position: absolute; right: var(--s3); bottom: var(--s3); pointer-events: none; }
+.vart { stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.vart, .vart.vcard-logo, .vart.hero-logo, .vart.vpick-logo { fill: none; }
+.vart.vcard-logo, .vart.vpick-logo { color: var(--muted); }
 .vcard-badge {
   position: absolute; top: 17px; right: 10px; min-width: 30px; height: 30px; border-radius: 15px; padding: 0 8px;
   font-size: var(--t-md); letter-spacing: 0; display: flex; align-items: center; justify-content: center;
@@ -318,8 +320,7 @@ a.rem:hover { background: var(--surface-2); }
 .hero-light .back:hover { background: #000; }
 .hero h1 { font-size: 2.125rem; font-size: clamp(2.125rem, 1.35rem + 3.3vw, 3.25rem); line-height: 1.04; }
 .hero-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--s4); margin-top: var(--s3); }
-.hero-logo { min-width: 3.25rem; height: 2.75rem; font-size: 1.625rem; background: rgba(0, 0, 0, .34); color: #fff; box-shadow: none; }
-.hero-light .hero-logo { background: rgba(0, 0, 0, .78); }
+.hero-logo { width: 56px; height: 56px; flex: none; fill: currentColor; }
 
 /* licznik */
 .odo {
@@ -616,6 +617,7 @@ a.upick:hover { background: var(--surface-2); }
 .vpick-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .vpick-name { font-size: var(--t-lg); }
 .vpick-sub { font-size: var(--t-sm); line-height: 1.35; color: var(--muted); }
+.vpick-logo { width: 34px; height: 34px; flex: none; fill: rgba(255, 255, 255, .85); }
 .vpick-icon { flex: none; color: var(--bad-text); display: flex; }
 .vpick-icon svg { width: 28px; height: 28px; }
 .vpick-serwis { margin-bottom: var(--s5); }
@@ -658,7 +660,8 @@ a.upick:hover { background: var(--surface-2); }
   .vcard-name { font-size: 1.5rem; }
   .vcard-last { display: block; }
   .vcard-info { min-height: 62px; }
-  .vcard-logo { right: var(--s4); bottom: var(--s4); }
+  .has-logo .vcard-info { padding-right: 56px; }
+  .vcard-logo { width: 46px; height: 46px; right: var(--s4); bottom: 22px; }
   .homefoot { display: flex; flex-wrap: wrap; }
   .actions .btn { flex: 0 1 auto; }
   .rem > .actions { padding-left: 52px; }
@@ -668,7 +671,7 @@ a.upick:hover { background: var(--surface-2); }
   .hero-main { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s5); }
   .hero-main h1 { flex: 1; min-width: 0; }
   .hero-row { margin-top: 0; align-items: center; flex: none; }
-  .hero-logo { min-width: 3.75rem; height: 3.25rem; font-size: 1.875rem; }
+  .hero-logo { width: 68px; height: 68px; }
 
   .tabrow { display: flex; align-items: stretch; gap: var(--s3); }
   .tabs { flex: 1; min-width: 0; }
@@ -717,7 +720,7 @@ a.upick:hover { background: var(--surface-2); }
   .hero-main { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
   .hero-main h1 { flex: 1; min-width: 0; font-size: 1.875rem; }
   .hero-row { margin-top: 0; flex: none; }
-  .hero-logo { min-width: 3rem; height: 2.5rem; font-size: 1.5rem; }
+  .hero-logo { width: 48px; height: 48px; }
   .odo { gap: 2px; padding: 6px var(--s3) var(--s2); }
   .odo-sub { display: none; }
   .tabrow { position: static; }
